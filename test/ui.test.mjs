@@ -85,6 +85,19 @@ test("UI boots on real capture; right-click filters, error recovery and per-stre
         ),
       );
     }
+    async function rightClickHeader(label) {
+      const header = [...document.querySelectorAll(".packet-table thead th")]
+        .find((cell) => cell.querySelector(".packet-column-label")?.textContent.trim() === label);
+      assert.ok(header, `column header ${label} must exist`);
+      await act(() =>
+        header.dispatchEvent(new dom.window.MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 100,
+          clientY: 100,
+        })),
+      );
+    }
     async function fill(el, value) {
       await act(() => {
         Object.getOwnPropertyDescriptor(
@@ -106,9 +119,17 @@ test("UI boots on real capture; right-click filters, error recovery and per-stre
       "initial packets",
     );
     assert.equal(
-      document.querySelector(".capture-file-title strong").textContent,
+      document.querySelector('.capture-tab [aria-selected="true"]').textContent,
       "webshark-demo.pcap",
     );
+    assert.equal(document.querySelector(".capture-top"), null);
+    assert.equal(document.querySelector(".page-actions"), null);
+    assert.equal(document.querySelectorAll('[aria-label="打开抓包文件"]').length, 1);
+    assert.equal(document.querySelector(".workspace-topbar"), null);
+    const workspaceBar = document.querySelector(".workspace-commandbar");
+    assert.ok(button("抓包文件详情", workspaceBar));
+    assert.ok(button("导出", workspaceBar));
+    assert.ok(button("切换导航", workspaceBar));
     assert.ok(button("Time"), "time column uses compact header label");
     assert.equal(button("Seconds Since Beginning of Capture"), undefined);
     assert.equal(
@@ -170,6 +191,40 @@ test("UI boots on real capture; right-click filters, error recovery and per-stre
         }),
       ),
     );
+    assert.equal(button("数据包列与时间"), undefined, "packet rows keep packet actions only");
+    assert.equal(button("应用为列"), undefined, "column actions belong to headers or protocol fields");
+    await act(() =>
+      document.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      ),
+    );
+    await act(() =>
+      document.querySelector(".packet-table thead th").dispatchEvent(
+        new dom.window.MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 100,
+          clientY: 100,
+        }),
+      ),
+    );
+    assert.ok(document.querySelector('[aria-label="数据包表头右键菜单"]'));
+    await click(button("列内容对齐"));
+    await click(button("右对齐", document.querySelector('[data-submenu="alignment"]')));
+    assert.equal(document.querySelector(".packet-column-no").dataset.align, "right");
+    assert.equal(document.querySelector(".packet-column-cell.packet-column-no").dataset.align, "right");
+    await rightClickHeader("No.");
+    await click(button("按当前页内容调整列宽"));
+    assert.match(document.querySelector("th.packet-column-no").style.width, /^\d+px$/);
+    await rightClickHeader("No.");
+    await click(button("显示/隐藏列"));
+    await click(button("No.", document.querySelector('[data-submenu="visibility"]')));
+    assert.equal(document.querySelector("th.packet-column-no"), null);
+    await rightClickHeader("Time");
+    await click(button("显示/隐藏列"));
+    await click(button("No.", document.querySelector('[data-submenu="visibility"]')));
+    assert.ok(document.querySelector("th.packet-column-no"));
+    await rightClickHeader("No.");
     await click(button("数据包列与时间"));
     await select(document.querySelector("#time-format"), "epoch");
     const infoColumn = document.querySelector('[aria-label="显示 信息"]');
@@ -188,6 +243,10 @@ test("UI boots on real capture; right-click filters, error recovery and per-stre
         row.textContent.includes("DNS 查询名"),
       ),
     );
+    const configuredVisibleColumns = [...document.querySelectorAll(".column-config-row")]
+      .filter((row) => row.querySelector('input[type="checkbox"]').checked)
+      .map((row) => row.querySelector("strong").textContent);
+    assert.equal(configuredVisibleColumns.at(-2), "DNS 查询名");
     assert.equal(
       document.querySelector(".column-config-row").getAttribute("draggable"),
       "true",
@@ -211,7 +270,7 @@ test("UI boots on real capture; right-click filters, error recovery and per-stre
       false,
     );
     await act(() =>
-      firstPacketRow.dispatchEvent(
+      document.querySelector(".packet-table thead th").dispatchEvent(
         new dom.window.MouseEvent("contextmenu", {
           bubbles: true,
           cancelable: true,
@@ -265,7 +324,7 @@ test("UI boots on real capture; right-click filters, error recovery and per-stre
       "opening the filter submenu shows its operators",
     );
     assert.ok(button("与当前条件组合（AND）"));
-    assert.ok(button("应用为列"), "field context menu exposes apply as column");
+    assert.equal(button("应用为列"), undefined, "packet cells do not show column actions");
     assert.ok(button("解码为…"), "transport context menu exposes Decode As");
     await click(button("解码为…"));
     assert.equal(
@@ -273,8 +332,9 @@ test("UI boots on real capture; right-click filters, error recovery and per-stre
       "rtp",
     );
     await click(button("取消", document.querySelector('[role="dialog"]')));
+    await wait(() => document.querySelector(".protocol-tree .tree-row"), "packet detail fields");
     await act(() =>
-      row.cells[2].dispatchEvent(
+      document.querySelector(".protocol-tree .tree-row").dispatchEvent(
         new dom.window.MouseEvent("contextmenu", {
           bubbles: true,
           cancelable: true,
@@ -283,8 +343,19 @@ test("UI boots on real capture; right-click filters, error recovery and per-stre
         }),
       ),
     );
+    assert.ok(button("应用为列"), "protocol field context keeps apply as column");
+    const headersBeforeFieldColumn = [...document.querySelectorAll(".packet-table thead th")]
+      .map((th) => th.querySelector(".packet-column-label").textContent);
     await click(button("应用为列"));
-    assert.match(document.querySelector(".toast").textContent, /源地址/);
+    assert.match(document.querySelector(".toast").textContent, /已添加|已显示/);
+    const headersAfterFieldColumn = [...document.querySelectorAll(".packet-table thead th")]
+      .map((th) => th.querySelector(".packet-column-label").textContent);
+    const addedHeaders = headersAfterFieldColumn.filter(
+      (label) => !headersBeforeFieldColumn.includes(label),
+    );
+    assert.equal(addedHeaders.length, 1, "right-clicking a new field adds one column");
+    assert.equal(headersAfterFieldColumn.at(-2), addedHeaders[0]);
+    assert.equal(headersAfterFieldColumn.at(-1), headersBeforeFieldColumn.at(-1));
     await act(() =>
       row.cells[2].dispatchEvent(
         new dom.window.MouseEvent("contextmenu", {
@@ -482,16 +553,16 @@ test("UI boots on real capture; right-click filters, error recovery and per-stre
     assert.equal(document.querySelector("#mapping-codec").value, "AMR-WB");
     assert.equal(document.querySelector("#mapping-octet-align").value, "1");
     await click(button("取消", document.querySelector('[role="dialog"]')));
-    await click(button("关闭文件"));
+    await click(document.querySelector('.capture-tab.is-active > button:last-child'));
     // Browser-style tabs select a remaining workspace when a tab is closed.
     // Close the rest explicitly before asserting the no-capture surface.
-    while (document.querySelector(".capture-card")) {
-      const close = button("关闭文件");
+    while (document.querySelector(".capture-tab.is-active")) {
+      const close = document.querySelector('.capture-tab.is-active > button:last-child');
       if (!close) break;
       await click(close);
     }
     await wait(
-      () => !document.querySelector(".capture-card"),
+      () => !document.querySelector(".capture-tab.is-active"),
       "close current capture",
     );
     assert.match(

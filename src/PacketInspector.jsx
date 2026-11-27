@@ -8,6 +8,7 @@ import {
   Star,
   GitBranch,
   ArrowUpRight,
+  Check,
   Columns3,
   Filter,
   Settings2,
@@ -44,6 +45,10 @@ export function ContextMenu({
   onDecodeAs,
   onColumn,
   onColumns,
+  onFitColumn,
+  onAlignColumn,
+  onHideColumn,
+  onRemoveColumn,
   onCopy,
   onMark,
   onTimeReference,
@@ -150,7 +155,7 @@ export function ContextMenu({
         aria-haspopup="menu"
         aria-expanded={openSubmenu === id}
         data-submenu-trigger={id}
-        onClick={() => setOpenSubmenu(openSubmenuRef.current === id ? null : id)}
+        onClick={() => setOpenSubmenu(id)}
       >
         <Filter size={14} />
         <span>{title}</span>
@@ -179,7 +184,96 @@ export function ContextMenu({
       )}
     </div>
   );
+  const renderHeaderSubmenu = (id, title, options) => (
+    <div
+      className={`context-submenu-wrap ${context.x > window.innerWidth - 560 ? "opens-left" : "opens-right"}`}
+      onMouseEnter={() => setOpenSubmenu(id)}
+      onMouseLeave={() => {
+        if (openSubmenuRef.current === id) setOpenSubmenu(null);
+      }}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        className="context-submenu-trigger"
+        aria-haspopup="menu"
+        aria-expanded={openSubmenu === id}
+        data-submenu-trigger={id}
+        onClick={() => setOpenSubmenu(id)}
+      >
+        <span>{title}</span>
+        <ChevronRight size={14} aria-hidden="true" />
+      </button>
+      {openSubmenu === id && (
+        <div role="menu" aria-label={title} className="context-submenu" data-submenu={id}>
+          {options.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              role={id === "alignment" ? "menuitemradio" : "menuitemcheckbox"}
+              aria-checked={option.checked}
+              className="context-submenu-item context-submenu-choice"
+              disabled={option.disabled}
+              onClick={() => { option.onSelect(); onClose(); }}
+            >
+              <span className="context-menu-checkmark" aria-hidden="true">
+                {option.checked && <Check size={14} />}
+              </span>
+              <span>{option.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
   const left = Math.max(8, Math.min(context.x, window.innerWidth - 300));
+  if (context.kind === "header")
+    return (
+      <div
+        ref={ref}
+        role="menu"
+        aria-label="数据包表头右键菜单"
+        className="context-menu header-context-menu"
+        style={{
+          left,
+          top: Math.max(8, Math.min(context.y, window.innerHeight - 410)),
+        }}
+      >
+        <div className="context-caption">{context.columnLabel}</div>
+        {renderHeaderSubmenu("alignment", "列内容对齐", [
+          ["left", "左对齐"],
+          ["center", "居中对齐"],
+          ["right", "右对齐"],
+        ].map(([id, label]) => ({
+          id,
+          label,
+          checked: (context.columnAlign || "left") === id,
+          onSelect: () => onAlignColumn(context.columnId, id),
+        })))}
+        <button role="menuitem" onClick={() => { onFitColumn(context.columnId); onClose(); }}>
+          按当前页内容调整列宽
+        </button>
+        {renderHeaderSubmenu("visibility", "显示/隐藏列", context.columns.map((column) => ({
+          id: column.id,
+          label: column.label,
+          checked: !column.hidden,
+          disabled: !column.hidden && context.columns.filter((item) => !item.hidden).length === 1,
+          onSelect: () => onHideColumn(column.id),
+        })))}
+        <div className="context-divider" />
+        <button role="menuitem" onClick={() => { onColumns(); onClose(); }}>
+          <Columns3 size={14} />
+          数据包列与时间
+        </button>
+        <button
+          role="menuitem"
+          disabled={!context.canRemove}
+          onClick={() => { onRemoveColumn(context.columnId); onClose(); }}
+        >
+          删除此列
+        </button>
+      </div>
+    );
   return (
     <div
       ref={ref}
@@ -202,27 +296,19 @@ export function ContextMenu({
         prepareFilterOptions,
         true,
       )}
-      <button
-        role="menuitem"
-        disabled={!context.columnField}
-        onClick={() => {
-          onColumn(context.columnField, context.columnLabel || context.label);
-          onClose();
-        }}
-      >
-        <Columns3 size={14} />
-        应用为列
-      </button>
-      <button
-        role="menuitem"
-        onClick={() => {
-          onColumns?.();
-          onClose();
-        }}
-      >
-        <Columns3 size={14} />
-        数据包列与时间
-      </button>
+      {context.origin === "field" && (
+        <button
+          role="menuitem"
+          disabled={!context.columnField}
+          onClick={() => {
+            onColumn(context.columnField, context.columnLabel || context.label);
+            onClose();
+          }}
+        >
+          <Columns3 size={14} />
+          应用为列
+        </button>
+      )}
       <div className="context-divider" />
       <button
         role="menuitem"
@@ -473,6 +559,7 @@ export default function PacketInspector({
                 onSelect={setActive}
                 onContext={(e, field) =>
                   onContext({
+                    origin: "field",
                     x: e.clientX,
                     y: e.clientY,
                     condition: field.filter,

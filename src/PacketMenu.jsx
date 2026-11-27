@@ -7,6 +7,7 @@ export default function PacketMenu({
   children,
   className = "",
   width = 340,
+  placement = "bottom",
 }) {
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState({
@@ -22,14 +23,20 @@ export default function PacketMenu({
     if (!open) return;
     const rect = anchor.current.getBoundingClientRect();
     const actualWidth = Math.min(width, window.innerWidth - 24);
-    setPosition({
-      left: Math.max(
+    const left = Math.max(
         12,
         Math.min(
           rect.right - actualWidth,
           window.innerWidth - actualWidth - 12,
         ),
-      ),
+      );
+    setPosition(placement === "top" ? {
+      left,
+      bottom: window.innerHeight - rect.top + 5,
+      maxHeight: Math.max(100, rect.top - 17),
+      width: actualWidth,
+    } : {
+      left,
       top: rect.bottom + 5,
       maxHeight: Math.max(100, window.innerHeight - rect.bottom - 17),
       width: actualWidth,
@@ -63,7 +70,7 @@ export default function PacketMenu({
       document.removeEventListener("keydown", escape, true);
       window.removeEventListener("resize", resize);
     };
-  }, [open, width]);
+  }, [open, width, placement]);
   return (
     <div className={`packet-menu ${className}`}>
       <button
@@ -99,18 +106,6 @@ export default function PacketMenu({
           </div>,
           document.body,
         )}
-    </div>
-  );
-}
-
-export function WorkbenchTools({ compact, children }) {
-  return compact ? (
-    <PacketMenu label="工具" className="compact-workbench-tools">
-      {children}
-    </PacketMenu>
-  ) : (
-    <div className="feature-launcher" aria-label="增强分析工具">
-      {children}
     </div>
   );
 }

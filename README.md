@@ -87,6 +87,7 @@ TSHARK_PATH='/Applications/Wireshark.app/Contents/MacOS/tshark' npm run dev
 - 401/407 认证质询显示为“认证中”；REGISTER、OPTIONS 等非 INVITE 事务区分“事务完成”“事务失败”“仅信令”，避免统一显示成正在建立通话。状态仅表示抓包中已观察到的信令。
 - 点击时序消息可在下方展开该数据包的 SIP 原始报文；右侧可切换合并时序或按会话分组。
 - 大型 TCP/UDP 流需要从数据包右键菜单显式选择“追踪流”，数据包列表不再使用双击触发。
+- 追踪流可按 UTF-8、GBK、GB2312、GB18030、Big5、日/韩字符集、UTF-16、Windows/ISO 字符集、ASCII、EBCDIC 等方式查看原始载荷；保存流使用当前显示的解码结果。
 
 编解码支持范围：
 

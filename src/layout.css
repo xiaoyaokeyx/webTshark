@@ -1,4 +1,115 @@
-/* Guardrails shared by every analysis view and tool dialog. */
+/* Keep workspace controls in a compact status bar below the analysis area. */
+.workspace-commandbar {
+  position: sticky;
+  bottom: 0;
+  z-index: 12;
+  min-height: 42px;
+  padding: 4px 0;
+  gap: 12px;
+  border-top: 1px solid var(--border);
+  background: var(--background);
+  font-size: 11px;
+}
+.workspace-ready-status,
+.workspace-footer-right,
+.workspace-footer-context {
+  display: flex;
+  align-items: center;
+}
+.workspace-ready-status {
+  flex: 0 0 auto;
+  gap: 6px;
+}
+.workspace-footer-right {
+  min-width: 0;
+  margin-left: auto;
+  gap: 10px;
+}
+.workspace-footer-context {
+  min-width: 0;
+  gap: 8px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.workspace-footer-context strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.workspace-footer-context strong + span::before {
+  content: "·";
+  margin-right: 8px;
+  color: var(--light-muted);
+}
+.workspace-actions {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 2px;
+  padding-left: 9px;
+  border-left: 1px solid var(--border);
+}
+.workspace-actions .workspace-action,
+.workspace-actions .packet-menu-trigger,
+.workspace-actions .icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  gap: 5px;
+  padding: 4px 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: #60718b;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.workspace-actions button:hover:not(:disabled),
+.workspace-actions .packet-menu-trigger[aria-expanded="true"] {
+  background: var(--blue-light);
+  color: var(--blue-dark);
+}
+.workspace-actions .icon-button {
+  width: 30px;
+}
+.capture-open-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+@media (max-width: 1100px) {
+  .workspace-footer-context strong {
+    display: none;
+  }
+}
+@media (max-width: 767px) {
+  .workspace-commandbar {
+    gap: 6px;
+  }
+  .workspace-footer-right {
+    gap: 5px;
+  }
+  .workspace-footer-context {
+    display: none;
+  }
+  .workspace-actions {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .workspace-actions .workspace-action span {
+    display: none;
+  }
+  .workspace-actions .workspace-action,
+  .workspace-actions .packet-menu-trigger,
+  .workspace-actions .icon-button {
+    min-height: 36px;
+  }
+  .workspace-actions .icon-button {
+    width: 36px;
+  }
+}
 .main-shell,
 .main-content,
 .analysis-grid > *,

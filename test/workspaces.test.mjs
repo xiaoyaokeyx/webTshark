@@ -93,7 +93,7 @@ test("capture and saved-view tabs restore independent filters, close and reopen"
       );
     };
     const current = () =>
-      document.querySelector(".capture-file-title strong")?.textContent;
+      document.querySelector(".workspace-switch small")?.textContent;
     const button = (text) =>
       [...document.querySelectorAll("button")].find(
         (b) =>

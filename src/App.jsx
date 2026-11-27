@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { PacketWorkspace } from "./ResizableSplit.jsx";
-import PacketMenu, { WorkbenchTools } from "./PacketMenu.jsx";
+import PacketMenu from "./PacketMenu.jsx";
 import {
   Activity,
   ArrowDown,
@@ -64,6 +64,8 @@ import SipFlow from "./SipFlow.jsx";
 import { FeaturePanel } from "./Enhancements.jsx";
 import ParsingPreview from "./ParsingPreview.jsx";
 import { captureHeaderError } from "./captureFormat.js";
+import { formatStreamChunks, streamFormatGroups } from "./streamEncoding.js";
+import "./streamEncoding.css";
 const nav = [
   ["packets", "数据包分析", Layers3],
   ["sipFlow", "SIP 时序图", PhoneCall],
@@ -255,8 +257,29 @@ function readColumnState() {
       typeof item === "string" ? { id: item, hidden: false } : item,
     )
     .filter((item) => item && columnById.has(item.id))
-    .map((item) => ({ id: item.id, hidden: item.hidden === true }));
+    .map((item) => ({
+      id: item.id,
+      hidden: item.hidden === true,
+      ...(["left", "center", "right"].includes(item.align)
+        ? { align: item.align }
+        : {}),
+    }));
   return valid.length ? valid : defaultColumnState;
+}
+
+function insertBeforeLastVisibleColumn(columns, column) {
+  const remaining = columns.filter((item) => item.id !== column.id);
+  let insertAt = remaining.length;
+  for (let index = remaining.length - 1; index >= 0; index--) {
+    if (remaining[index].hidden) continue;
+    insertAt = index;
+    break;
+  }
+  return [
+    ...remaining.slice(0, insertAt),
+    { ...column, hidden: false },
+    ...remaining.slice(insertAt),
+  ];
 }
 function columnValue(packet, column) {
   if (column.id === "no") return packet.no;
@@ -824,7 +847,7 @@ export default function App() {
     [streamLoading, setStreamLoading] = useState(false),
     [streamError, setStreamError] = useState(""),
     [streamDirection, setStreamDirection] = useState("both"),
-    [streamFormat, setStreamFormat] = useState("UTF-8"),
+    [streamFormat, setStreamFormat] = useState("utf-8"),
     [streamSearch, setStreamSearch] = useState(""),
     [exportFormat, setExportFormat] = useState("pcapng"),
     [pendingDelete, setPendingDelete] = useState(null);
@@ -836,17 +859,27 @@ export default function App() {
     streamSerial = useRef(0),
     bootSerial = useRef(0),
     columnResize = useRef(null);
+  const formattedStreamChunks = useMemo(
+    () => formatStreamChunks(stream?.chunks || [], streamFormat),
+    [stream, streamFormat],
+  );
+  const visibleStreamChunks = useMemo(
+    () => formattedStreamChunks.filter((chunk) =>
+      streamDirection === "both" || chunk.direction === streamDirection),
+    [formattedStreamChunks, streamDirection],
+  );
   const summary = capture?.summary || emptySummary,
     selected =
       selectedNo == null
         ? null
         : rows.find((p) => p.no === selectedNo) || rows[0] || null,
     visibleColumns = columnState
-      .map(({ id }) => columnById.get(id))
-      .filter(Boolean)
-      .filter(
-        (column) => !columnState.find((item) => item.id === column.id)?.hidden,
-      ),
+      .filter((item) => !item.hidden)
+      .map((item) => {
+        const column = columnById.get(item.id);
+        return column && { ...column, align: item.align || "left" };
+      })
+      .filter(Boolean),
     requestedFields = [
       ...new Set(visibleColumns.map((column) => column.field).filter(Boolean)),
     ],
@@ -1059,6 +1092,40 @@ export default function App() {
       return next;
     });
   }
+  function fitColumnToContents(columnId) {
+    const columnIndex = visibleColumns.findIndex((column) => column.id === columnId);
+    const table = tableRef.current?.querySelector(".packet-table");
+    if (columnIndex < 0 || !table) return;
+    const cells = [
+      table.tHead?.rows[0]?.cells[columnIndex],
+      ...[...(table.tBodies[0]?.rows || [])].map((row) => row.cells[columnIndex]),
+    ].filter(Boolean);
+    const measurer = document.createElement("span");
+    measurer.style.cssText = "position:absolute;visibility:hidden;white-space:pre;pointer-events:none";
+    document.body.appendChild(measurer);
+    let contentWidth = 0;
+    try {
+      for (const cell of cells) {
+        const text = (cell.querySelector(".packet-column-label") || cell).textContent.trim();
+        const style = window.getComputedStyle(cell);
+        const fontSize = Number.parseFloat(style.fontSize) || 13;
+        measurer.style.font = style.font || `${fontSize}px monospace`;
+        measurer.textContent = text;
+        const estimated = [...text].reduce(
+          (width, char) => width + (/[^\u0000-\u00ff]/.test(char) ? fontSize : fontSize * 0.62),
+          0,
+        );
+        contentWidth = Math.max(contentWidth, measurer.getBoundingClientRect().width || estimated);
+        if (contentWidth >= 692) break;
+      }
+    } finally {
+      measurer.remove();
+    }
+    setColumnWidths((current) => ({
+      ...current,
+      [columnId]: Math.min(720, Math.max(columnMinWidths[columnId] || 72, Math.ceil(contentWidth + 28))),
+    }));
+  }
   function toggleCompare(packet) {
     setSelectedNo(packet.no);
     setCompareSelection((current) => {
@@ -1085,6 +1152,38 @@ export default function App() {
         item.id === id ? { ...item, hidden: !item.hidden } : item,
       ),
     );
+  }
+  function alignColumn(id, align) {
+    if (!["left", "center", "right"].includes(align)) return;
+    setColumnState((current) =>
+      current.map((item) => item.id === id ? { ...item, align } : item),
+    );
+  }
+  function removeColumn(id) {
+    const target = columnState.find((item) => item.id === id);
+    if (!target) return;
+    if (!target.hidden && columnState.filter((item) => !item.hidden).length === 1) {
+      setToast("至少保留一列用于显示数据包");
+      return;
+    }
+    setColumnState((current) => current.filter((item) => item.id !== id));
+  }
+  function headerContextFor(event, column) {
+    event.preventDefault();
+    setContext({
+      kind: "header",
+      x: event.clientX || event.currentTarget.getBoundingClientRect().left,
+      y: event.clientY || event.currentTarget.getBoundingClientRect().bottom,
+      columnId: column.id,
+      columnLabel: column.label,
+      columnAlign: column.align,
+      columns: columnState.map((item) => ({
+        id: item.id,
+        label: columnById.get(item.id)?.label || item.id,
+        hidden: item.hidden,
+      })),
+      canRemove: visibleColumns.length > 1,
+    });
   }
   function moveColumn(id, offset) {
     setColumnState((current) => {
@@ -1121,11 +1220,9 @@ export default function App() {
       );
     if (existing) {
       setColumnState((current) =>
-        current.some((item) => item.id === existing.id)
-          ? current.map((item) =>
-              item.id === existing.id ? { ...item, hidden: false } : item,
-            )
-          : [...current, { id: existing.id, hidden: false }],
+        current.some((item) => item.id === existing.id && !item.hidden)
+          ? current
+          : insertBeforeLastVisibleColumn(current, { id: existing.id }),
       );
       setToast(`已显示“${existing.label}”列`);
       return true;
@@ -1144,11 +1241,9 @@ export default function App() {
       );
     } catch {}
     setColumnState((current) =>
-      current.some((item) => item.id === dynamic.id)
-        ? current.map((item) =>
-            item.id === dynamic.id ? { ...item, hidden: false } : item,
-          )
-        : [...current, { id: dynamic.id, hidden: false }],
+      current.some((item) => item.id === dynamic.id && !item.hidden)
+        ? current
+        : insertBeforeLastVisibleColumn(current, { id: dynamic.id }),
     );
     setToast(`已添加“${dynamic.label}”列`);
     return true;
@@ -1158,10 +1253,6 @@ export default function App() {
     setColumnWidths({});
     setTimeFormat("relative");
     setSort({ key: "no", direction: "asc" });
-  }
-  function closeCapture() {
-    if (activeTabRef.current) closeTab(activeTabRef.current);
-    else clearCapture();
   }
   function clearCapture() {
     streamSerial.current++;
@@ -1993,11 +2084,6 @@ export default function App() {
         <div className="sidebar-divider" />
         <div className="nav-section-label recent-label">
           抓包文件
-          <IconButton
-            icon={Plus}
-            label="打开新的抓包文件"
-            onClick={() => setModal("import")}
-          />
         </div>
         <div className="recent-files">
           {captures.slice(0, 3).map((c) => (
@@ -2050,6 +2136,7 @@ export default function App() {
               <button
                 role="tab"
                 aria-selected={activeTab === tab.id}
+                title={tab.label}
                 onClick={() => {
                   const c =
                     captures.find((c) => c.id === tab.captureId) ||
@@ -2068,8 +2155,16 @@ export default function App() {
               </button>
             </div>
           ))}
-          <button className="text-button" onClick={() => setModal("import")}>
-            ＋ 打开
+          <button
+            className="text-button capture-open-button"
+            aria-label="打开抓包文件"
+            onClick={() => {
+              setImportFile(null);
+              setImportError("");
+              setModal("import");
+            }}
+          >
+            <Plus size={15} />打开
           </button>
           <button
             className="text-button reopen-tab-button"
@@ -2080,97 +2175,27 @@ export default function App() {
             重新打开关闭的标签
           </button>
         </div>
-        <header className="topbar">
-          <div className="breadcrumbs">
-            <IconButton
-              icon={PanelLeftClose}
-              label="切换导航"
-              onClick={() =>
-                window.matchMedia("(min-width:1024px)").matches
-                  ? setSidebarCollapsed(!sidebarCollapsed)
-                  : setSidebarOpen(!sidebarOpen)
-              }
-            />
-            <span>工作空间</span>
-            <ChevronRight size={13} />
-            <strong>{title}</strong>
-          </div>
-          <div className="topbar-right">
-            <button
-              className="text-button docs-link"
-              aria-label="打开帮助与快捷键"
-              onClick={() => setModal("help")}
-            >
-              <BookOpen size={15} />
-              帮助与快捷键
-            </button>
-          </div>
-        </header>
         <main
           className={`main-content main-content-${view} ${packetFocus ? "packet-focus-content" : ""}`}
         >
-          <WorkbenchTools compact={packetFocus}>
-            {health?.preview && (
-              <a
-                className="button secondary"
-                href="/webtshark-v0.3.0-source.zip"
-                download
-              >
-                下载完整源码与部署说明
-              </a>
-            )}
-            <button onClick={() => setFeature("compose")}>报文构造器</button>
-            <button onClick={() => setFeature("tasks")}>任务中心</button>
-            <button disabled={!ready} onClick={() => setFeature("diagnose")}>
-              自动诊断 / 报告
-            </button>
-            <button onClick={() => setFeature("compare")}>PCAP 对比</button>
-            <button disabled={!ready} onClick={() => setFeature("navigate")}>
-              跳转 / 搜索
-            </button>
-            {packetFocus && (
-              <button onClick={closeCapture}>关闭当前抓包文件</button>
-            )}
-          </WorkbenchTools>
-          <div className="page-heading">
-            <div>
-              <div className="eyebrow">PACKET INTELLIGENCE</div>
-              <h1>
-                {title}
-                <span className="preview-badge">
-                  {health?.ready ? "TShark 驱动" : "离线工作台"}
-                </span>
-              </h1>
-              <p>
-                {view === "rtp"
-                  ? "配置动态载荷映射，深入每一条媒体流。"
-                  : "洞察每一次连接，让网络问题清晰可见。"}
-              </p>
+          {!packetFocus && (
+            <div className="page-heading">
+              <div>
+                <div className="eyebrow">PACKET INTELLIGENCE</div>
+                <h1>
+                  {title}
+                  <span className="preview-badge">
+                    {health?.ready ? "TShark 驱动" : "离线工作台"}
+                  </span>
+                </h1>
+                <p>
+                  {view === "rtp"
+                    ? "配置动态载荷映射，深入每一条媒体流。"
+                    : "洞察每一次连接，让网络问题清晰可见。"}
+                </p>
+              </div>
             </div>
-            <div className="page-actions">
-              <button
-                className="button secondary"
-                disabled={!ready}
-                onClick={() => setModal("export")}
-              >
-                <Download size={15} />
-                导出
-                <ChevronDown size={13} />
-              </button>
-              <button
-                className="button primary"
-                aria-label="打开抓包文件"
-                onClick={() => {
-                  setImportFile(null);
-                  setImportError("");
-                  setModal("import");
-                }}
-              >
-                <Plus size={17} />
-                {packetFocus ? "打开" : "打开抓包文件"}
-              </button>
-            </div>
-          </div>
+          )}
           {bootError && (
             <div className="service-error" role="alert">
               <TriangleAlert size={18} />
@@ -2181,106 +2206,48 @@ export default function App() {
               </button>
             </div>
           )}
-          {capture && (
-            <section className="capture-card" aria-label="当前抓包文件">
-              <div className="capture-top">
-                <div className="capture-file-icon">
-                  <FileCode2 size={20} />
+          {ready && !packetFocus && (
+            <section className="capture-card" aria-label="当前抓包统计">
+              <div className="capture-metrics">
+                <div>
+                  <span>数据包总数</span>
+                  <strong>
+                    {summary.count.toLocaleString()}
+                    <small>packets</small>
+                  </strong>
                 </div>
-                <div className="capture-file-title">
-                  <strong>{capture.name}</strong>
-                  {ready && view === "packets" && (
-                    <span className="packet-file-stats">
-                      {summary.count.toLocaleString()} 包 ·{" "}
-                      {sizeLabel(capture.size)} · {summary.duration.toFixed(3)}{" "}
-                      秒
-                    </span>
-                  )}
-                  <span>
-                    <span className="status-dot" />
-                    {ready
-                      ? "已解析"
-                      : capture.status === "indexing"
-                        ? "解析中"
-                        : capture.status === "queued"
-                          ? "排队中"
-                          : capture.status === "paused"
-                            ? "已暂停"
-                            : capture.status === "error"
-                              ? "解析失败"
-                              : capture.status === "cancelled"
-                                ? "已取消"
-                                : "上传中"}
-                    <span className="meta-dot">·</span>
-                    {capture.demo
-                      ? capture.demoPacketCount
-                        ? `合成演示抓包 · 构造 ${capture.demoPacketCount} 个包`
-                        : "合成演示抓包 · 真实引擎解析"
-                      : "本地抓包"}
-                    <span className="meta-dot">·</span>
-                    {sizeLabel(capture.size)}
+                <div>
+                  <span>捕获流量</span>
+                  <strong>
+                    {sizeLabel(summary.bytes).split(" ")[0]}
+                    <small>{sizeLabel(summary.bytes).split(" ")[1]}</small>
+                  </strong>
+                </div>
+                <div>
+                  <span>捕获时长</span>
+                  <strong>
+                    {summary.duration.toFixed(3)}
+                    <small>秒</small>
+                  </strong>
+                </div>
+                <div>
+                  <span>协议类型</span>
+                  <strong>
+                    {summary.protocols.length}
+                    <small>protocols</small>
+                  </strong>
+                </div>
+                <div className="capture-health">
+                  <span className="health-icon">
+                    <TriangleAlert size={15} />
                   </span>
+                  <span>{summary.issueCount} 个分析提示</span>
+                  <button onClick={() => navigate("expert")}>
+                    查看详情
+                    <ArrowRight size={13} />
+                  </button>
                 </div>
-                <span className="capture-type">
-                  {capture.name.split(".").at(-1).toUpperCase()}
-                </span>
-                <IconButton
-                  icon={Info}
-                  label="抓包文件详情"
-                  onClick={() => setModal("fileInfo")}
-                />
-                <button
-                  className="capture-close-button"
-                  aria-label="关闭当前抓包文件"
-                  title="关闭当前抓包文件"
-                  onClick={closeCapture}
-                >
-                  <X size={14} />
-                  关闭文件
-                </button>
               </div>
-              {ready && (
-                <div className="capture-metrics">
-                  <div>
-                    <span>数据包总数</span>
-                    <strong>
-                      {summary.count.toLocaleString()}
-                      <small>packets</small>
-                    </strong>
-                  </div>
-                  <div>
-                    <span>捕获流量</span>
-                    <strong>
-                      {sizeLabel(summary.bytes).split(" ")[0]}
-                      <small>{sizeLabel(summary.bytes).split(" ")[1]}</small>
-                    </strong>
-                  </div>
-                  <div>
-                    <span>捕获时长</span>
-                    <strong>
-                      {summary.duration.toFixed(3)}
-                      <small>秒</small>
-                    </strong>
-                  </div>
-                  <div>
-                    <span>协议类型</span>
-                    <strong>
-                      {summary.protocols.length}
-                      <small>protocols</small>
-                    </strong>
-                  </div>
-                  <div className="capture-health">
-                    <span className="health-icon">
-                      <TriangleAlert size={15} />
-                    </span>
-                    <span>{summary.issueCount} 个分析提示</span>
-                    <button onClick={() => navigate("expert")}>
-                      查看详情
-                      <ArrowRight size={13} />
-                    </button>
-                  </div>
-                </div>
-              )}
             </section>
           )}
           {parsing && (
@@ -2732,6 +2699,8 @@ export default function App() {
                             <th
                               key={column.id}
                               className={`packet-column-th packet-column-${column.id}`}
+                              data-align={column.align}
+                              onContextMenu={(event) => headerContextFor(event, column)}
                               style={
                                 columnWidths[column.id]
                                   ? {
@@ -2747,6 +2716,10 @@ export default function App() {
                               <button
                                 className="packet-column-button"
                                 onClick={() => toggleSort(column.id)}
+                                onKeyDown={(event) => {
+                                  if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
+                                    headerContextFor(event, column);
+                                }}
                                 title={`按${column.id === "time" ? timeFormats.find(([id]) => id === timeFormat)?.[1] || column.label : column.label}排序`}
                               >
                                 <span className="packet-column-label">
@@ -2822,6 +2795,7 @@ export default function App() {
                               <td
                                 key={column.id}
                                 className={`packet-column-cell packet-column-${column.id}`}
+                                data-align={column.align}
                                 style={
                                   columnWidths[column.id]
                                     ? {
@@ -2929,7 +2903,7 @@ export default function App() {
                     <span className="table-hint">
                       {compareMode
                         ? "点击两行选择数据包 · 查看差异"
-                        : "右键字段筛选或追踪流 · 点击列头排序"}
+                        : "右键字段筛选或追踪流 · 右键表头设置列与时间"}
                     </span>
                   </div>
                 </section>
@@ -3244,18 +3218,73 @@ export default function App() {
               组；当前抓包超出此范围，请先过滤后导出较小抓包。
             </Notice>
           )}
-          <footer className="workspace-footer">
-            <span>
+          <footer className="workspace-footer workspace-commandbar">
+            <span className="workspace-ready-status" role="status">
               <span className="status-dot" />
               {loading ? "筛选中" : "就绪"}
-              <span className="meta-dot">·</span>
-              {capture?.demo
-                ? "合成演示文件，使用真实 TShark 解析"
-                : "数据保存在部署此服务的机器上"}
             </span>
-            <span>
-              用细节，连接全貌。<span className="footer-brand">WEBSHARK</span>
-            </span>
+            <div className="workspace-footer-right">
+              <div className="workspace-footer-context">
+                {packetFocus && <strong>{title}</strong>}
+                {capture && (ready ? (
+                  <span className="workspace-capture-stats" aria-label="当前文件统计">
+                    {summary.count.toLocaleString()} 包 · {sizeLabel(capture.size)} · {summary.duration.toFixed(3)} 秒
+                  </span>
+                ) : (
+                  <span className="workspace-capture-status" role="status">
+                    {{ indexing: "解析中", queued: "排队中", paused: "已暂停", error: "解析失败", cancelled: "已取消" }[capture.status] || "上传中"}
+                  </span>
+                ))}
+              </div>
+              <div className="workspace-actions" role="group" aria-label="工作区操作">
+                <IconButton
+                  icon={PanelLeftClose}
+                  label="切换导航"
+                  onClick={() =>
+                    window.matchMedia("(min-width:1024px)").matches
+                      ? setSidebarCollapsed(!sidebarCollapsed)
+                      : setSidebarOpen(!sidebarOpen)
+                  }
+                />
+                <button
+                  className="text-button workspace-action"
+                  disabled={!capture}
+                  aria-label="抓包文件详情"
+                  aria-haspopup="dialog"
+                  title="查看当前抓包的文件大小、包数、时长与解析信息"
+                  onClick={() => setModal("fileInfo")}
+                >
+                  <Info size={15} /><span>文件信息</span>
+                </button>
+                <button
+                  className="text-button workspace-action"
+                  disabled={!ready}
+                  aria-label="导出"
+                  aria-haspopup="dialog"
+                  title="导出当前抓包或过滤结果"
+                  onClick={() => setModal("export")}
+                >
+                  <Download size={15} /><span>导出</span>
+                </button>
+                <PacketMenu label="工具" className="workspace-tools" width={260} placement="top">
+                  {health?.preview && (
+                    <a className="button secondary" href="/webtshark-v0.3.0-source.zip" download>
+                      下载完整源码与部署说明
+                    </a>
+                  )}
+                  <button onClick={() => setFeature("compose")}>报文构造器</button>
+                  <button onClick={() => setFeature("tasks")}>任务中心</button>
+                  <button disabled={!ready} onClick={() => setFeature("diagnose")}>
+                    自动诊断 / 报告
+                  </button>
+                  <button onClick={() => setFeature("compare")}>PCAP 对比</button>
+                  <button disabled={!ready} onClick={() => setFeature("navigate")}>
+                    跳转 / 搜索
+                  </button>
+                </PacketMenu>
+                <IconButton icon={BookOpen} label="打开帮助与快捷键" className="docs-link" onClick={() => setModal("help")} />
+              </div>
+            </div>
           </footer>
         </main>
       </div>
@@ -3286,6 +3315,10 @@ export default function App() {
           onDecodeAs={openDecodeAs}
           onColumn={(field, label) => addColumn(field, label)}
           onColumns={() => setModal("columns")}
+          onFitColumn={fitColumnToContents}
+          onAlignColumn={alignColumn}
+          onHideColumn={toggleColumnHidden}
+          onRemoveColumn={removeColumn}
           onCopy={copy}
           onMark={mark}
           onTimeReference={(packet) => {
@@ -3557,23 +3590,27 @@ export default function App() {
                       onChange={(e) => setStreamSearch(e.target.value)}
                     />
                   </div>
-                  <select
-                    aria-label="流显示格式"
-                    value={streamFormat}
-                    onChange={(e) => setStreamFormat(e.target.value)}
-                  >
-                    <option>UTF-8</option>
-                    <option>HEX</option>
-                  </select>
+                  <label className="stream-format-picker">
+                    <span>字符编码</span>
+                    <select
+                      aria-label="流字符编码"
+                      value={streamFormat}
+                      onChange={(e) => setStreamFormat(e.target.value)}
+                    >
+                      {streamFormatGroups.map((group) => (
+                        <optgroup key={group.label} label={group.label}>
+                          {group.items.map((item) => (
+                            <option key={item.value} value={item.value}>
+                              {item.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </select>
+                  </label>
                 </div>
                 <div className="stream-body">
-                  {stream.chunks
-                    .filter(
-                      (c) =>
-                        streamDirection === "both" ||
-                        c.direction === streamDirection,
-                    )
-                    .map((chunk, i) => (
+                  {visibleStreamChunks.map((chunk, i) => (
                       <div
                         key={i}
                         className={`stream-message stream-${chunk.direction}`}
@@ -3581,17 +3618,12 @@ export default function App() {
                         <span>
                           {chunk.direction === "client" ? "A → B" : "B → A"}
                         </span>
-                        <pre>
-                          {streamFormat === "HEX"
-                            ? chunk.hex
-                                .match(/.{1,32}/g)
-                                ?.map((row) => row.match(/.{2}/g).join(" "))
-                                .join("\n")
-                            : highlighted(chunk.text, streamSearch)}
-                        </pre>
+                        <pre>{streamFormat === "hex"
+                          ? chunk.displayText
+                          : highlighted(chunk.displayText, streamSearch)}</pre>
                       </div>
                     ))}
-                  {!stream.chunks.length && <p>此流没有应用载荷。</p>}
+                  {!visibleStreamChunks.length && <p>此方向没有应用载荷。</p>}
                 </div>
                 <div className="stream-footer">
                   <span>TLS/SRTP 等加密载荷仍为密文</span>
@@ -3601,10 +3633,10 @@ export default function App() {
                       downloadBlob(
                         new Blob(
                           [
-                            stream.chunks
+                            visibleStreamChunks
                               .map(
                                 (c) =>
-                                  `[${c.direction === "client" ? "A → B" : "B → A"}]\n${streamFormat === "HEX" ? c.hex : c.text}`,
+                                  `[${c.direction === "client" ? "A → B" : "B → A"}]\n${c.displayText}`,
                               )
                               .join("\n"),
                           ],
@@ -3747,18 +3779,7 @@ export default function App() {
                     <button
                       className="column-remove-button"
                       aria-label={`删除 ${column.label}`}
-                      onClick={() => {
-                        if (
-                          columnState.filter((x) => !x.hidden).length === 1 &&
-                          !item.hidden
-                        ) {
-                          setToast("至少保留一列用于显示数据包");
-                          return;
-                        }
-                        setColumnState((current) =>
-                          current.filter((x) => x.id !== item.id),
-                        );
-                      }}
+                      onClick={() => removeColumn(item.id)}
                     >
                       删除
                     </button>
