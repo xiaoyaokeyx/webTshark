@@ -115,6 +115,10 @@ const emptySummary = {
 // those passes automatically for large captures; users can still load any
 // packet on demand by clicking it in the list.
 const AUTO_DETAIL_MAX_BYTES = 32 * 1024 * 1024;
+const isMacPlatform =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+const filterShortcutLabel = isMacPlatform ? "⌘ K" : "Ctrl K";
 function canAutoLoadDetail(capture) {
   if (capture?.demo) return true;
   const size = Number(capture?.size);
@@ -1586,8 +1590,25 @@ export default function App() {
   }
   async function copy(text) {
     try {
-      await navigator.clipboard.writeText(text);
-      setToast("已复制到剪贴板");
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        setToast("已复制到剪贴板");
+        return;
+      }
+    } catch {
+      // Fall through to execCommand fallback on non-HTTPS LAN origins.
+    }
+    try {
+      const area = document.createElement("textarea");
+      area.value = String(text ?? "");
+      area.setAttribute("readonly", "");
+      area.style.cssText =
+        "position:fixed;left:-9999px;top:-9999px;opacity:0";
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      area.remove();
+      setToast(ok ? "已复制到剪贴板" : "浏览器无法访问剪贴板，请手动复制");
     } catch {
       setToast("浏览器无法访问剪贴板，请手动复制");
     }
@@ -2398,7 +2419,7 @@ export default function App() {
                       onClick={() => apply("")}
                     />
                   ) : (
-                    <kbd>⌘ K</kbd>
+                    <kbd>{filterShortcutLabel}</kbd>
                   )}
                   <button className="apply-button" onClick={() => apply()}>
                     {loading ? (
@@ -2581,7 +2602,7 @@ export default function App() {
                       className="onboarding-chip"
                       onClick={() => inputRef.current?.focus()}
                     >
-                      <strong>2.</strong> 按 ⌘K 过滤或点「过滤选项」
+                      <strong>2.</strong> 按 {filterShortcutLabel} 过滤或点「过滤选项」
                     </button>
                     <button
                       type="button"
