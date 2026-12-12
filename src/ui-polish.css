@@ -15,8 +15,8 @@ body {
 
 /* Fix truncated "No." and "长度" column headers + monospace alignment */
 .packet-table th.packet-column-th.packet-column-no {
-  width: 74px;
-  min-width: 74px;
+  width: 84px;
+  min-width: 84px;
 }
 .packet-table th.packet-column-th.packet-column-length {
   width: 74px;
@@ -431,6 +431,11 @@ body {
 .app[data-theme="dark"] .context-menu button:hover:not(:disabled) {
   background: #1c2d48;
   color: #e6effc;
+}
+.app[data-theme="dark"] .tree-row.field-selected,
+.app[data-theme="dark"] .tree-row.field-selected:hover {
+  background: #1e3b6e;
+  color: #ffffff;
 }
 .app[data-theme="dark"] .byte-highlight {
   background: #274a87;
