@@ -2691,3 +2691,20 @@ export async function exportCapture(capture, filter, path, extraDecodeAs = []) {
   );
   return path;
 }
+export async function searchFrameNumbers(capture, filter) {
+  if (!filter || !String(filter).trim()) return [];
+  const frames = [];
+  await run(
+    [...argsFor(capture), "-Y", filter, "-T", "fields", "-e", "frame.number"],
+    {
+      capture,
+      timeout: 60000,
+      onLine: (line) => {
+        const no = Number.parseInt(String(line).trim(), 10);
+        if (Number.isInteger(no) && no > 0) frames.push(no);
+      },
+    },
+  );
+  return frames;
+}
+

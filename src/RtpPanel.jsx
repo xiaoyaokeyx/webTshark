@@ -283,10 +283,18 @@ const decodeAsProtocols = [
   ["rtcp", "RTCP（RTP 控制协议）"],
   ["sip", "SIP（会话初始化协议）"],
   ["sdp", "SDP（会话描述协议）"],
-  ["http", "HTTP"],
   ["mrcpv2", "MRCPv2"],
+  ["rtsp", "RTSP（实时流协议）"],
+  ["stun", "STUN（NAT 穿透）"],
+  ["http", "HTTP"],
   ["dns", "DNS"],
   ["tls", "TLS"],
+  ["dtls", "DTLS"],
+  ["diameter", "Diameter"],
+  ["syslog", "Syslog"],
+  ["mqtt", "MQTT"],
+  ["mysql", "MySQL"],
+  ["ldap", "LDAP"],
   ["data", "Data（原始数据）"],
 ];
 export function DecodeAsEditor({ packet, existing, onSave, onClose }) {
@@ -400,6 +408,204 @@ export function DecodeAsEditor({ packet, existing, onSave, onClose }) {
           </button>
         </div>
       </form>
+    </Modal>
+  );
+}
+
+export function DecodeAsManager({ rules = [], onSave, onClose }) {
+  const [list, setList] = useState(() =>
+    Array.isArray(rules) ? rules.map((r) => ({ ...r })) : [],
+  );
+  const [transport, setTransport] = useState("udp");
+  const [port, setPort] = useState("");
+  const [protocol, setProtocol] = useState("sip");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  function addRule(e) {
+    e.preventDefault();
+    setError("");
+    const portNum = Number(port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      setError("端口范围为 1–65535");
+      return;
+    }
+    setList((prev) => [
+      ...prev.filter(
+        (item) => !(item.transport === transport && item.port === portNum),
+      ),
+      { transport, port: portNum, protocol },
+    ]);
+    setPort("");
+  }
+
+  async function applyChanges() {
+    setError("");
+    setSaving(true);
+    try {
+      await onSave(list);
+      onClose();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal
+      title="端口强制解码 · Decode As"
+      subtitle="为非标准端口指定目标协议解析器，无需右键单个数据包即可全局管理。"
+      onClose={onClose}
+    >
+      <div className="modal-body">
+        <form className="decode-manager-form" onSubmit={addRule}>
+          <div className="form-grid" style={{ gridTemplateColumns: "100px 110px 1fr auto", alignItems: "end", gap: "8px" }}>
+            <div>
+              <label className="field-label" htmlFor="decode-mgr-transport">
+                传输层
+              </label>
+              <select
+                id="decode-mgr-transport"
+                value={transport}
+                onChange={(e) => setTransport(e.target.value)}
+              >
+                <option value="udp">UDP</option>
+                <option value="tcp">TCP</option>
+              </select>
+            </div>
+            <div>
+              <label className="field-label" htmlFor="decode-mgr-port">
+                端口
+              </label>
+              <input
+                id="decode-mgr-port"
+                type="number"
+                min="1"
+                max="65535"
+                placeholder="如 5080"
+                value={port}
+                onChange={(e) => setPort(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="field-label" htmlFor="decode-mgr-protocol">
+                解码协议
+              </label>
+              <select
+                id="decode-mgr-protocol"
+                className="form-select"
+                value={protocol}
+                onChange={(e) => setProtocol(e.target.value)}
+              >
+                {decodeAsProtocols.map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button type="submit" className="button secondary">
+              <Plus size={14} />
+              添加
+            </button>
+          </div>
+        </form>
+
+        <div className="decode-manager-list" style={{ marginTop: "12px" }}>
+          <div className="section-heading" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+            <span className="field-label" style={{ margin: 0 }}>
+              当前规则（{list.length} 条）
+            </span>
+            {list.length > 0 && (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => setList([])}
+              >
+                清空全部
+              </button>
+            )}
+          </div>
+          {list.length === 0 ? (
+            <Notice>
+              暂未配置端口强制解码规则。可直接添加非标准端口（如 UDP 5080 → SIP、TCP 1544 → MRCPv2）。
+            </Notice>
+          ) : (
+            <table className="analysis-table" aria-label="Decode As 规则列表">
+              <thead>
+                <tr>
+                  <th>传输层</th>
+                  <th>端口</th>
+                  <th>目标协议</th>
+                  <th style={{ width: "64px" }}>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {list.map((rule) => {
+                  const protoLabel =
+                    decodeAsProtocols.find(([k]) => k === rule.protocol)?.[1] ||
+                    rule.protocol.toUpperCase();
+                  return (
+                    <tr key={`${rule.transport}-${rule.port}`}>
+                      <td>{rule.transport.toUpperCase()}</td>
+                      <td>
+                        <code>{rule.port}</code>
+                      </td>
+                      <td>{protoLabel}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={`删除 ${rule.transport.toUpperCase()} ${rule.port} 规则`}
+                          onClick={() =>
+                            setList((prev) =>
+                              prev.filter(
+                                (item) =>
+                                  !(
+                                    item.transport === rule.transport &&
+                                    item.port === rule.port
+                                  ),
+                              ),
+                            )
+                          }
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        {error && (
+          <p className="filter-error" role="alert">
+            {error}
+          </p>
+        )}
+
+        <div className="modal-actions">
+          <button
+            type="button"
+            className="button secondary"
+            disabled={saving}
+            onClick={onClose}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            className="button primary"
+            disabled={saving}
+            onClick={applyChanges}
+          >
+            {saving ? "保存中…" : "保存并重新解析"}
+          </button>
+        </div>
+      </div>
     </Modal>
   );
 }

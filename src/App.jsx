@@ -60,6 +60,7 @@ import PacketInspector, {
 } from "./PacketInspector.jsx";
 import RtpPanel, {
   DecodeAsEditor,
+  DecodeAsManager,
   MappingEditor,
   RtpDetection,
 } from "./RtpPanel.jsx";
@@ -867,6 +868,12 @@ export default function App() {
       readStorage("webshark-theme", "light") === "dark" ? "dark" : "light",
     ),
     [globalDragOver, setGlobalDragOver] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findType, setFindType] = useState("text");
+  const [findStatus, setFindStatus] = useState("");
+  const [findLoading, setFindLoading] = useState(false);
+  const findInputRef = useRef(null);
   const dragDepth = useRef(0);
   const inputRef = useRef(null),
     fileRef = useRef(null),
@@ -1501,6 +1508,15 @@ export default function App() {
         setView("packets");
         requestAnimationFrame(() => inputRef.current?.focus());
       }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setView("packets");
+        setFindOpen(true);
+        requestAnimationFrame(() => {
+          findInputRef.current?.focus();
+          findInputRef.current?.select();
+        });
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === ",") {
         e.preventDefault();
         setModal("settings");
@@ -1509,6 +1525,9 @@ export default function App() {
         setContext(null);
         setShowSaved(false);
         setSuggestions([]);
+        if (document.activeElement === findInputRef.current) {
+          setFindOpen(false);
+        }
       }
     };
     window.addEventListener("keydown", key);
@@ -1812,6 +1831,45 @@ export default function App() {
       setView("packets");
     } catch (e) {
       setToast(e.message);
+    }
+  }
+  async function findPacket(direction = "next") {
+    if (!capture || !ready) return;
+    const text = findQuery.trim();
+    if (!text) {
+      setFindStatus("请输入查找内容");
+      return;
+    }
+    setFindLoading(true);
+    setFindStatus("");
+    try {
+      const result = await api(
+        capturePath(
+          capture.id,
+          `/locate?${new URLSearchParams({
+            mode: "search",
+            searchType: findType,
+            text,
+            direction,
+            wrap: "1",
+            no: String(selected?.no ?? 0),
+            filter: applied,
+            size: String(pageSize),
+          })}`,
+        ),
+      );
+      setQuery({ filter: applied, page: result.page });
+      setSelectedNo(result.no);
+      setView("packets");
+      const countText = result.totalMatches
+        ? `共 ${result.totalMatches} 条`
+        : "";
+      const wrapText = result.wrapped ? " · 已循环" : "";
+      setFindStatus(`已定位 #${result.no}${countText ? `（${countText}${wrapText}）` : ""}`);
+    } catch (e) {
+      setFindStatus(e.message || "未找到匹配数据包");
+    } finally {
+      setFindLoading(false);
     }
   }
   function saveMarkedView() {
@@ -2805,6 +2863,37 @@ export default function App() {
                       <div className="packet-quick-actions" role="group" aria-label="数据包列表快捷操作">
                         <button
                           type="button"
+                          className={`packet-toolbar-control ${findOpen ? "is-active" : ""}`}
+                          aria-pressed={findOpen}
+                          title="包内跳转查找 (Ctrl+F / Cmd+F)"
+                          onClick={() => {
+                            const next = !findOpen;
+                            setFindOpen(next);
+                            if (next) {
+                              requestAnimationFrame(() => {
+                                findInputRef.current?.focus();
+                                findInputRef.current?.select();
+                              });
+                            }
+                          }}
+                        >
+                          <Search size={14} />
+                          <span>查找</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`packet-toolbar-control ${(capture?.config?.decodeAs?.length || 0) > 0 ? "is-active" : ""}`}
+                          title="非标准端口强制解码规则 (Decode As)"
+                          onClick={() => setModal("decodeAsManager")}
+                        >
+                          <Code2 size={14} />
+                          <span>端口解码</span>
+                          {(capture?.config?.decodeAs?.length || 0) > 0 && (
+                            <small>{capture.config.decodeAs.length}</small>
+                          )}
+                        </button>
+                        <button
+                          type="button"
                           className={`packet-toolbar-control ${compareMode ? "is-active" : ""}`}
                           aria-pressed={compareMode}
                           title={compareMode ? "点击两条数据包进行比较；再次点击退出" : "选择两个数据包进行比较"}
@@ -2854,6 +2943,86 @@ export default function App() {
                       </div>
                     </div>
                   </div>
+                  {findOpen && (
+                    <form
+                      className="find-packet-bar"
+                      role="search"
+                      aria-label="包内跳转查找"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        findPacket("next");
+                      }}
+                    >
+                      <select
+                        className="find-type-select"
+                        aria-label="查找类型"
+                        value={findType}
+                        onChange={(e) => {
+                          setFindType(e.target.value);
+                          setFindStatus("");
+                        }}
+                      >
+                        <option value="text">文本 / 字段</option>
+                        <option value="hex">十六进制 (Hex)</option>
+                        <option value="filter">显示过滤式</option>
+                      </select>
+                      <input
+                        ref={findInputRef}
+                        type="search"
+                        className="find-packet-input"
+                        placeholder={
+                          findType === "hex"
+                            ? "输入字节序列，如 49 4e 56 49 54 45 或 494e56"
+                            : findType === "filter"
+                              ? "输入 Wireshark 显示过滤式，如 sip.Method == \"INVITE\""
+                              : "输入关键字（Info、协议、IP、字段值），Enter 下一个 / Shift+Enter 上一个"
+                        }
+                        value={findQuery}
+                        onChange={(e) => {
+                          setFindQuery(e.target.value);
+                          setFindStatus("");
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && e.shiftKey) {
+                            e.preventDefault();
+                            findPacket("prev");
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="packet-toolbar-control"
+                        disabled={findLoading}
+                        title="上一个匹配 (Shift+Enter)"
+                        onClick={() => findPacket("prev")}
+                      >
+                        <ArrowUp size={14} />
+                        <span>上一个</span>
+                      </button>
+                      <button
+                        type="submit"
+                        className="packet-toolbar-control is-active"
+                        disabled={findLoading}
+                        title="下一个匹配 (Enter)"
+                      >
+                        <ArrowDown size={14} />
+                        <span>{findLoading ? "查找中…" : "下一个"}</span>
+                      </button>
+                      {findStatus && (
+                        <span className="find-packet-status" role="status">
+                          {findStatus}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-button"
+                        aria-label="关闭查找栏"
+                        onClick={() => setFindOpen(false)}
+                      >
+                        <X size={14} />
+                      </button>
+                    </form>
+                  )}
                   <div
                     ref={tableRef}
                     className={`packet-table-wrap ${colors ? "colored-rows" : ""}`}
@@ -3539,6 +3708,15 @@ export default function App() {
           packet={decodeTarget.packet}
           existing={decodeTarget.existing}
           onSave={saveDecodeAs}
+          onClose={() => setModal(null)}
+        />
+      )}
+      {modal === "decodeAsManager" && capture && (
+        <DecodeAsManager
+          rules={capture.config?.decodeAs || []}
+          onSave={(nextRules) =>
+            updateConfig({ ...capture.config, decodeAs: nextRules })
+          }
           onClose={() => setModal(null)}
         />
       )}

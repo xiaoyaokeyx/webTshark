@@ -678,3 +678,58 @@ html[data-theme="dark"] .filter-example-chip:hover {
     align-self: flex-end;
   }
 }
+
+/* Find Packet (Ctrl+F) bar */
+.find-packet-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: #f4f7fc;
+  border-bottom: 1px solid #d9e2ef;
+  flex-wrap: wrap;
+}
+.find-type-select {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 12px;
+}
+.find-packet-input {
+  flex: 1 1 220px;
+  min-width: 160px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12.5px;
+}
+.find-packet-input:focus,
+.find-type-select:focus {
+  outline: 2px solid rgba(54, 112, 239, 0.35);
+  border-color: #3670ef;
+}
+.find-packet-status {
+  font-size: 12px;
+  color: #475569;
+  white-space: nowrap;
+}
+.app[data-theme="dark"] .find-packet-bar {
+  background: #142033;
+  border-bottom-color: #263854;
+}
+.app[data-theme="dark"] .find-type-select,
+.app[data-theme="dark"] .find-packet-input {
+  background: #0f1827;
+  border-color: #2c405e;
+  color: #dce7f7;
+}
+.app[data-theme="dark"] .find-packet-status {
+  color: #9bb1d0;
+}
+

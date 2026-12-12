@@ -4,6 +4,7 @@ import {
   createSequenceTracker,
   observeSequence,
   decodeG711,
+  validateConfig,
 } from "../server/rtp.mjs";
 import { initEngine, suggestFields } from "../server/engine.mjs";
 import { buildDemoPcap } from "../server/fixtures.mjs";
@@ -114,3 +115,67 @@ test("POST export, fast locate, audio param validation, and remote :5173 origin 
     await server.stop();
   }
 });
+
+test("locate search supports text, hex, display filter, prev/wrap, and expanded decodeAs protocols", async () => {
+  const validated = validateConfig({
+    ports: [],
+    mappings: [],
+    decodeAs: [
+      { transport: "tcp", port: 1883, protocol: "mqtt" },
+      { transport: "udp", port: 554, protocol: "rtsp" },
+      { transport: "tcp", port: 3868, protocol: "diameter" },
+    ],
+  });
+  assert.equal(validated.decodeAs.length, 3);
+
+  const server = await startTestServer();
+  try {
+    const demoRes = await fetch(`${server.base}/api/demo`, { method: "POST" });
+    assert.equal(demoRes.status, 202);
+    const created = await demoRes.json();
+    const capture = await waitCapture(server.base, created.id);
+
+    // 1. Text search forward + wrap-around
+    const textNext = await fetch(
+      `${server.base}/api/captures/${capture.id}/locate?mode=search&searchType=text&text=HTTP&no=0&direction=next&size=10`,
+    );
+    assert.equal(textNext.status, 200);
+    const textNextData = await textNext.json();
+    assert.ok(textNextData.no >= 1);
+    assert.ok(textNextData.totalMatches >= 1);
+
+    // 2. Text search prev from frame 1 wraps to last match
+    const textPrevWrap = await fetch(
+      `${server.base}/api/captures/${capture.id}/locate?mode=search&searchType=text&text=HTTP&no=1&direction=prev&wrap=1&size=10`,
+    );
+    assert.equal(textPrevWrap.status, 200);
+    const textPrevData = await textPrevWrap.json();
+    assert.equal(textPrevData.wrapped, true);
+    assert.ok(textPrevData.no >= textNextData.no);
+
+    // 3. Hex search for "HTTP" (48 54 54 50)
+    const hexRes = await fetch(
+      `${server.base}/api/captures/${capture.id}/locate?mode=search&searchType=hex&text=48+54+54+50&no=0&direction=next&size=10`,
+    );
+    assert.equal(hexRes.status, 200);
+    const hexData = await hexRes.json();
+    assert.ok(hexData.no >= 1);
+
+    // 4. Invalid hex returns 400
+    const badHex = await fetch(
+      `${server.base}/api/captures/${capture.id}/locate?mode=search&searchType=hex&text=48Z&no=0`,
+    );
+    assert.equal(badHex.status, 400);
+
+    // 5. Display filter jump search
+    const filterRes = await fetch(
+      `${server.base}/api/captures/${capture.id}/locate?mode=search&searchType=filter&text=http&no=0&direction=next&size=10`,
+    );
+    assert.equal(filterRes.status, 200);
+    const filterData = await filterRes.json();
+    assert.ok(filterData.no >= 1);
+  } finally {
+    await server.stop();
+  }
+});
+

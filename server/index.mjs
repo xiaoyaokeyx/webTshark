@@ -30,6 +30,7 @@ import {
   exportCapture,
   suggestFields,
   resolveFilter,
+  searchFrameNumbers,
   stopAll,
 } from "./engine.mjs";
 import { luaScriptNames } from "./lua.mjs";
@@ -638,17 +639,21 @@ const server = http.createServer(async (req, res) => {
           return json(res, await c.sipMediaCache, 200, req);
         }
         if (action === "locate" && method === "GET") {
-          const idx = (
-            await resolveFilter(c, url.searchParams.get("filter") || "")
-          ).index;
-          const target = Number(url.searchParams.get("no")),
+          const requestedFilter = url.searchParams.get("filter") || "";
+          const resolved = await resolveFilter(c, requestedFilter);
+          const idx = resolved.index;
+          const target = Number(url.searchParams.get("no")) || 0,
             time = Number(url.searchParams.get("time"));
           const mode = url.searchParams.get("mode") || "number",
             size = Math.min(
               1000,
               Math.max(1, Number(url.searchParams.get("size")) || 100),
             );
-          const text = (url.searchParams.get("text") || "").toLowerCase();
+          const rawText = url.searchParams.get("text") || "";
+          const text = rawText.toLowerCase();
+          const searchType = url.searchParams.get("searchType") || "text";
+          const direction = url.searchParams.get("direction") === "prev" ? "prev" : "next";
+          const wrap = url.searchParams.get("wrap") !== "0";
           if (idx === c.index && idx.kind !== "selection") {
             if (mode === "number") {
               if (Number.isInteger(target) && target >= 1 && target <= idx.count)
@@ -688,22 +693,97 @@ const server = http.createServer(async (req, res) => {
               throw Object.assign(new Error("未找到匹配数据包"), { status: 404 });
             }
           }
-          let row = 0;
-          for await (const p of indexRecords(idx)) {
-            let matched = false;
-            if (mode === "number") matched = p.no === target;
-            else if (mode === "time") matched = p.time >= time;
-            else if (mode === "issue")
-              matched = p.no > target && Boolean(p.issue || p.expert);
-            else if (mode === "search" && p.no > target && text) {
-              if (
+          if (mode === "search") {
+            if (!rawText.trim())
+              throw Object.assign(new Error("请输入查找内容"), { status: 400 });
+            if (searchType === "hex" || searchType === "filter") {
+              let searchExpr = rawText.trim();
+              if (searchType === "hex") {
+                const cleaned = rawText
+                  .trim()
+                  .replace(/0x/gi, "")
+                  .replace(/[\s:-]+/g, "");
+                if (!/^[0-9a-f]{2,}$/i.test(cleaned) || cleaned.length % 2 !== 0) {
+                  throw Object.assign(
+                    new Error(
+                      "十六进制格式无效（请输入偶数位 0-9/A-F 字节序列，如 49 4e 56）",
+                    ),
+                    { status: 400 },
+                  );
+                }
+                const bytes = cleaned.match(/.{2}/g).join(":");
+                searchExpr = `frame contains ${bytes}`;
+              }
+              const combined = resolved.filter
+                ? `(${resolved.filter}) && (${searchExpr})`
+                : searchExpr;
+              const matches = await searchFrameNumbers(c, combined);
+              if (!matches.length)
+                throw Object.assign(new Error("未找到匹配数据包"), {
+                  status: 404,
+                });
+              let matchedNo = null;
+              let wrapped = false;
+              if (direction === "prev") {
+                for (let i = matches.length - 1; i >= 0; i--) {
+                  if (matches[i] < target) {
+                    matchedNo = matches[i];
+                    break;
+                  }
+                }
+                if (matchedNo === null && wrap) {
+                  matchedNo = matches[matches.length - 1];
+                  wrapped = true;
+                }
+              } else {
+                for (let i = 0; i < matches.length; i++) {
+                  if (matches[i] > target) {
+                    matchedNo = matches[i];
+                    break;
+                  }
+                }
+                if (matchedNo === null && wrap) {
+                  matchedNo = matches[0];
+                  wrapped = true;
+                }
+              }
+              if (matchedNo === null)
+                throw Object.assign(new Error("未找到匹配数据包"), {
+                  status: 404,
+                });
+              let page = 0;
+              if (idx === c.index && idx.kind !== "selection") {
+                page = Math.floor((matchedNo - 1) / size);
+              } else {
+                let row = 0;
+                for await (const p of indexRecords(idx)) {
+                  if (p.no === matchedNo) {
+                    page = Math.floor(row / size);
+                    break;
+                  }
+                  row++;
+                }
+              }
+              return json(res, {
+                no: matchedNo,
+                page,
+                wrapped,
+                totalMatches: matches.length,
+              });
+            }
+            let row = 0;
+            let firstMatch = null;
+            let lastMatch = null;
+            let firstAfter = null;
+            let lastBefore = null;
+            let totalMatches = 0;
+            for await (const p of indexRecords(idx)) {
+              let matched =
                 String(p.info || "").toLowerCase().includes(text) ||
                 String(p.protocol || "").toLowerCase().includes(text) ||
                 String(p.source || "").toLowerCase().includes(text) ||
-                String(p.destination || "").toLowerCase().includes(text)
-              ) {
-                matched = true;
-              } else if (p.fields) {
+                String(p.destination || "").toLowerCase().includes(text);
+              if (!matched && p.fields) {
                 for (const key in p.fields) {
                   if (
                     key.toLowerCase().includes(text) ||
@@ -714,7 +794,40 @@ const server = http.createServer(async (req, res) => {
                   }
                 }
               }
+              if (matched) {
+                totalMatches++;
+                const hit = { no: p.no, page: Math.floor(row / size) };
+                if (!firstMatch) firstMatch = hit;
+                lastMatch = hit;
+                if (p.no > target && !firstAfter) firstAfter = hit;
+                if (p.no < target) lastBefore = hit;
+              }
+              row++;
             }
+            if (!totalMatches)
+              throw Object.assign(new Error("未找到匹配数据包"), {
+                status: 404,
+              });
+            if (direction === "prev") {
+              if (lastBefore)
+                return json(res, { ...lastBefore, wrapped: false, totalMatches });
+              if (wrap && lastMatch)
+                return json(res, { ...lastMatch, wrapped: true, totalMatches });
+            } else {
+              if (firstAfter)
+                return json(res, { ...firstAfter, wrapped: false, totalMatches });
+              if (wrap && firstMatch)
+                return json(res, { ...firstMatch, wrapped: true, totalMatches });
+            }
+            throw Object.assign(new Error("未找到匹配数据包"), { status: 404 });
+          }
+          let row = 0;
+          for await (const p of indexRecords(idx)) {
+            let matched = false;
+            if (mode === "number") matched = p.no === target;
+            else if (mode === "time") matched = p.time >= time;
+            else if (mode === "issue")
+              matched = p.no > target && Boolean(p.issue || p.expert);
             if (matched)
               return json(res, { no: p.no, page: Math.floor(row / size) });
             row++;
