@@ -348,15 +348,15 @@ export function buildCapture(input = {}) {
         ];
     if (transport.length + 20 > 65535)
       throw new Error("单包超出 IPv4 长度限制");
-    const check =
-      checksum([
-        ...src,
-        ...dst,
-        0,
-        protocol,
-        ...u16(transport.length),
-        ...transport,
-      ]) || 65535;
+    const rawCheck = checksum([
+      ...src,
+      ...dst,
+      0,
+      protocol,
+      ...u16(transport.length),
+      ...transport,
+    ]);
+    const check = tcp ? rawCheck : rawCheck || 65535;
     transport.splice(tcp ? 16 : 6, 2, ...u16(check));
     tcpSeq += payload.length;
     const header = [

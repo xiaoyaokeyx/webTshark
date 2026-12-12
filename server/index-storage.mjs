@@ -11,7 +11,7 @@ export function encodeReference({ offset, length, no }) {
   buffer.writeUInt32LE(no, 12);
   return buffer;
 }
-async function readRange(file, from, length) {
+export async function readRange(file, from, length) {
   const buffer = Buffer.allocUnsafe(length);
   let position = 0;
   while (position < length) {
@@ -53,31 +53,35 @@ export async function frameReader(index) {
   };
 }
 
+async function readSelectionChunk(refs, source, start, count) {
+  const buffer = await readRange(refs, start * REFERENCE_BYTES, count * REFERENCE_BYTES);
+  const rows = [];
+  for (let i = 0; i < buffer.length; i += REFERENCE_BYTES)
+    rows.push({ offset: buffer.readDoubleLE(i), length: buffer.readUInt32LE(i + 8), no: buffer.readUInt32LE(i + 12) });
+  const result = [];
+  for (let i = 0; i < rows.length;) {
+    let j = i + 1, length = rows[i].length;
+    while (j < rows.length && rows[j].offset === rows[i].offset + length && length + rows[j].length <= 4 * 1024 * 1024)
+      length += rows[j++].length;
+    const data = await readRange(source, rows[i].offset, length);
+    let offset = 0;
+    for (; i < j; i++) {
+      const record = JSON.parse(data.subarray(offset, offset + rows[i].length).toString());
+      if (record.no !== rows[i].no) throw new Error("过滤结果与原始索引不一致");
+      result.push(record);
+      offset += rows[i].length;
+    }
+  }
+  return result;
+}
+
 export async function selectionPage(index, start, count) {
   if (!count) return [];
   const refs = await open(index.path, "r");
   let source;
   try {
     source = await open(index.sourcePath, "r");
-    const buffer = await readRange(refs, start * REFERENCE_BYTES, count * REFERENCE_BYTES);
-    const rows = [];
-    for (let i = 0; i < buffer.length; i += REFERENCE_BYTES)
-      rows.push({ offset: buffer.readDoubleLE(i), length: buffer.readUInt32LE(i + 8), no: buffer.readUInt32LE(i + 12) });
-    const result = [];
-    for (let i = 0; i < rows.length;) {
-      let j = i + 1, length = rows[i].length;
-      while (j < rows.length && rows[j].offset === rows[i].offset + length && length + rows[j].length <= 4 * 1024 * 1024)
-        length += rows[j++].length;
-      const data = await readRange(source, rows[i].offset, length);
-      let offset = 0;
-      for (; i < j; i++) {
-        const record = JSON.parse(data.subarray(offset, offset + rows[i].length).toString());
-        if (record.no !== rows[i].no) throw new Error("过滤结果与原始索引不一致");
-        result.push(record);
-        offset += rows[i].length;
-      }
-    }
-    return result;
+    return await readSelectionChunk(refs, source, start, count);
   } finally {
     await refs.close();
     await source?.close();
@@ -86,8 +90,17 @@ export async function selectionPage(index, start, count) {
 
 export async function* indexRecords(index) {
   if (index.kind === "selection") {
-    for (let start = 0; start < index.count; start += 1000)
-      yield* await selectionPage(index, start, Math.min(1000, index.count - start));
+    if (!index.count) return;
+    const refs = await open(index.path, "r");
+    let source;
+    try {
+      source = await open(index.sourcePath, "r");
+      for (let start = 0; start < index.count; start += 1000)
+        yield* await readSelectionChunk(refs, source, start, Math.min(1000, index.count - start));
+    } finally {
+      await refs.close();
+      await source?.close();
+    }
     return;
   }
   const stream = createReadStream(index.path, { encoding: "utf8" });

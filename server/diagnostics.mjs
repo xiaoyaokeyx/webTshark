@@ -56,8 +56,8 @@ export async function diagnose(index) {
           key,
           (tx = { method, seq, requests: [], responses: [] }),
         );
-      if (status) tx.responses.push(p);
-      else tx.requests.push(p);
+      if (status) tx.responses.push({ no: p.no, status });
+      else tx.requests.push({ no: p.no });
       if (status >= 400)
         add(
           "sip-response",
@@ -195,7 +195,12 @@ export async function diagnose(index) {
         jitterTimestampUnits: val(p, "rtcp.ssrc.jitter"),
       });
   }
+  const channelToCallIds = new Map();
   for (const c of calls.values()) {
+    const ackSeqs = new Set();
+    for (const tx of c.transactions.values()) {
+      if (tx.method === "ACK") ackSeqs.add(tx.seq);
+    }
     for (const tx of c.transactions.values()) {
       if (tx.requests.length > 1)
         add(
@@ -207,7 +212,7 @@ export async function diagnose(index) {
       if (
         tx.requests.length &&
         tx.method !== "ACK" &&
-        !tx.responses.some((p) => Number(val(p, "sip.Status-Code")) >= 200)
+        !tx.responses.some((p) => p.status >= 200)
       )
         add(
           "sip-unanswered",
@@ -215,24 +220,22 @@ export async function diagnose(index) {
           `${c.id} ${tx.method} 在抓包窗口内未见最终响应`,
           tx.requests.slice(0, 20).map((p) => p.no),
         );
-      const ok = tx.responses.find(
-        (p) =>
-          Number(val(p, "sip.Status-Code")) >= 200 &&
-          Number(val(p, "sip.Status-Code")) < 300,
-      );
-      if (
-        tx.method === "INVITE" &&
-        ok &&
-        ![...c.transactions.values()].some(
-          (t) => t.method === "ACK" && t.seq === tx.seq,
-        )
-      )
+      const ok = tx.responses.find((p) => p.status >= 200 && p.status < 300);
+      if (tx.method === "INVITE" && ok && !ackSeqs.has(tx.seq))
         add(
           "sip-no-ack",
           "warning",
           `${c.id} INVITE 2xx 后在抓包窗口内未见 ACK`,
           [ok.no],
         );
+    }
+    for (const s of c.sdp) {
+      for (const match of s.body.matchAll(/^a=channel:([^\s\r\n]+)/gm)) {
+        const ch = match[1];
+        let set = channelToCallIds.get(ch);
+        if (!set) channelToCallIds.set(ch, (set = new Set()));
+        set.add(c.id);
+      }
     }
     const offer = c.sdp.find((s) => !s.status),
       answer = c.sdp.find((s) => s.status >= 200 && s.status < 300);
@@ -298,6 +301,9 @@ export async function diagnose(index) {
     }
   }
   const media = index.summary.media || [];
+  const mediaFlowSet = new Set(
+    media.map((n) => `${n.source}|${n.srcPort}|${n.destination}|${n.dstPort}`),
+  );
   for (const m of media) {
     if (m.lost)
       add(
@@ -311,15 +317,7 @@ export async function diagnose(index) {
         "warning",
         `SSRC ${m.ssrc} 最大抖动 ${m.maxJitter.toFixed(2)} ms`,
       );
-    if (
-      !media.some(
-        (n) =>
-          n.source === m.destination &&
-          n.destination === m.source &&
-          n.srcPort === m.dstPort &&
-          n.dstPort === m.srcPort,
-      )
-    )
+    if (!mediaFlowSet.has(`${m.destination}|${m.dstPort}|${m.source}|${m.srcPort}`))
       add(
         "rtp-one-way",
         "warning",
@@ -327,11 +325,7 @@ export async function diagnose(index) {
       );
   }
   for (const r of requests.values()) {
-    r.callIds = [...calls.values()]
-      .filter((c) =>
-        c.sdp.some((s) => s.body.includes(`a=channel:${r.channel}`)),
-      )
-      .map((c) => c.id);
+    r.callIds = [...(channelToCallIds.get(r.channel) || [])];
     if (!r.completed)
       add(
         "mrcp-incomplete",
@@ -339,6 +333,21 @@ export async function diagnose(index) {
         `MRCP Channel ${r.channel} 请求 ${r.requestId} 在窗口内未见完成消息`,
         r.packets,
       );
+  }
+  const rtcpBySsrc = new Map();
+  for (const r of rtcp) {
+    const sender = Number(r.senderSsrc);
+    const reported = Number(r.reportedSsrc);
+    if (Number.isFinite(sender)) {
+      let list = rtcpBySsrc.get(sender);
+      if (!list) rtcpBySsrc.set(sender, (list = []));
+      list.push(r.no);
+    }
+    if (Number.isFinite(reported) && reported !== sender) {
+      let list = rtcpBySsrc.get(reported);
+      if (!list) rtcpBySsrc.set(reported, (list = []));
+      list.push(r.no);
+    }
   }
   const rtpQuality = [...rtpStats.values()].map((s) => ({
     ...s,
@@ -350,13 +359,7 @@ export async function diagnose(index) {
             1) *
           1e6
         : null,
-    rtcpPackets: rtcp
-      .filter(
-        (r) =>
-          Number(r.senderSsrc) === Number(s.ssrc) ||
-          Number(r.reportedSsrc) === Number(s.ssrc),
-      )
-      .map((r) => r.no),
+    rtcpPackets: rtcpBySsrc.get(Number(s.ssrc)) || [],
   }));
   return {
     generated: new Date().toISOString(),
@@ -467,6 +470,7 @@ export async function compareIndexes(
         : `${p.source}:${p.srcPort}>${p.destination}:${p.dstPort}:${p.transport}:${p.length}`;
   const eligible = (p) =>
     mode === "rtp" ? p.rtp : mode === "call" ? val(p, "sip.Call-ID") : true;
+  const tolSec = Number(toleranceMs) / 1000;
   for await (const p of indexRecords(a)) {
     if (!eligible(p)) continue;
     if (++count > 100000) {
@@ -474,22 +478,47 @@ export async function compareIndexes(
       break;
     }
     const k = key(p);
-    if (!map.has(k)) map.set(k, []);
-    map.get(k).push(p);
+    let bucket = map.get(k);
+    if (!bucket) map.set(k, (bucket = []));
+    bucket.push({
+      no: p.no,
+      time: p.time,
+      info: p.info,
+      length: p.length,
+      body: val(p, "sip.msg_body"),
+      used: false,
+    });
+  }
+  for (const bucket of map.values()) {
+    if (bucket.length > 1) bucket.sort((x, y) => x.time - y.time);
   }
   for await (const p of indexRecords(b)) {
     if (!eligible(p)) continue;
     const list = map.get(key(p));
-    const idx = list?.findIndex(
-      (x) => Math.abs(x.time - p.time) * 1000 <= Number(toleranceMs),
-    );
-    const other = idx >= 0 ? list.splice(idx, 1)[0] : null;
+    let other = null;
+    if (list?.length) {
+      let lo = 0,
+        hi = list.length;
+      const minTime = p.time - tolSec;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (list[mid].time < minTime) lo = mid + 1;
+        else hi = mid;
+      }
+      for (let i = lo; i < list.length && list[i].time <= p.time + tolSec; i++) {
+        if (!list[i].used) {
+          list[i].used = true;
+          other = list[i];
+          break;
+        }
+      }
+    }
     if (other) {
       matched++;
       if (
         other.info !== p.info ||
         other.length !== p.length ||
-        val(other, "sip.msg_body") !== val(p, "sip.msg_body")
+        other.body !== val(p, "sip.msg_body")
       ) {
         if (differences.length < 1000)
           differences.push({
@@ -508,6 +537,7 @@ export async function compareIndexes(
   }
   for (const list of map.values())
     for (const p of list) {
+      if (p.used) continue;
       missing++;
       if (differences.length < 1000)
         differences.push({ kind: "only-a", a: p.no, infoA: p.info });

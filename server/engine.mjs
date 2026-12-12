@@ -15,7 +15,7 @@ import { join, dirname } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { XMLParser } from "fast-xml-parser";
 import { initLuaScripts, luaArgs, luaScriptNames, luaSignature, assertLuaScriptsUnchanged } from "./lua.mjs";
-import { encodeReference, frameReader, selectionPage, indexRecords } from "./index-storage.mjs";
+import { encodeReference, frameReader, readRange, selectionPage, indexRecords } from "./index-storage.mjs";
 import { initFilterSession, closeFilterSession, fastFrameNumbers } from "./filter-session.mjs";
 import {
   mappingLua,
@@ -236,12 +236,25 @@ end
   fieldTypes.set("webshark.rtp.clock_rate", "FT_UINT32");
   fieldTypes.set("webshark.rtp.channels", "FT_UINT8");
   fieldTypes.set("webshark.rtp.payload", "FT_BYTES");
-  fieldNames = [...fieldTypes.keys()];
+  fieldNames = [...fieldTypes.keys()].sort();
   await initFilterSession(engineVersion);
   return engineVersion;
 }
 export function suggestFields(prefix) {
-  return fieldNames.filter((s) => s.startsWith(prefix)).slice(0, 30);
+  if (!prefix) return fieldNames.slice(0, 30);
+  let lo = 0,
+    hi = fieldNames.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (fieldNames[mid] < prefix) lo = mid + 1;
+    else hi = mid;
+  }
+  const result = [];
+  for (let i = lo; i < fieldNames.length && result.length < 30; i++) {
+    if (!fieldNames[i].startsWith(prefix)) break;
+    result.push(fieldNames[i]);
+  }
+  return result;
 }
 const baseFields = [
   "frame.number",
@@ -895,6 +908,7 @@ async function resolveSipMrcpPortFromIndex(capture, port) {
   const allMrcpPorts = new Set(specs.flatMap((spec) => [...spec.mrcpPorts]));
   const allRtpPorts = new Set(specs.flatMap((spec) => [...spec.rtpPorts]));
   const allRtcpPorts = new Set(specs.flatMap((spec) => [...spec.rtcpPorts]));
+  const allUdpPorts = new Set([...allRtpPorts, ...allRtcpPorts]);
   const from = Math.max(0, Math.min(...specs.map((spec) => spec.start)) - 1);
   const to = Math.max(...specs.map((spec) => spec.end)) + 2;
   const allRows = await scanStoredIndex(
@@ -904,14 +918,9 @@ async function resolveSipMrcpPortFromIndex(capture, port) {
       row.time >= from &&
       row.time <= to &&
       ((row.transport === "TCP" &&
-        [...allMrcpPorts].some(
-          (mediaPort) => row.srcPort === mediaPort || row.dstPort === mediaPort,
-        )) ||
+        (allMrcpPorts.has(row.srcPort) || allMrcpPorts.has(row.dstPort))) ||
         (row.transport === "UDP" &&
-          [...new Set([...allRtpPorts, ...allRtcpPorts])].some(
-            (mediaPort) =>
-              row.srcPort === mediaPort || row.dstPort === mediaPort,
-          ))),
+          (allUdpPorts.has(row.srcPort) || allUdpPorts.has(row.dstPort)))),
     (row) => ({
       time: row.time,
       transport: row.transport,
@@ -1378,7 +1387,21 @@ function updateSummary(s, p) {
     incrementMap(
       s.conversations,
       `${p.transport}:${p.stream}`,
-      () => ({ ...p, count: 0, bytes: 0, id: `${p.transport}:${p.stream}` }),
+      () => ({
+        id: `${p.transport}:${p.stream}`,
+        no: p.no,
+        time: p.time,
+        source: p.source,
+        destination: p.destination,
+        srcPort: p.srcPort,
+        dstPort: p.dstPort,
+        transport: p.transport,
+        protocol: p.protocol,
+        stream: p.stream,
+        info: p.info,
+        count: 0,
+        bytes: 0,
+      }),
       (x) => {
         x.count++;
         x.bytes += p.length;
@@ -1387,7 +1410,18 @@ function updateSummary(s, p) {
     );
   if (p.issue || p.expert) {
     s.issueCount++;
-    if (s.issues.length < 2000) s.issues.push(p);
+    if (s.issues.length < 2000)
+      s.issues.push({
+        no: p.no,
+        time: p.time,
+        source: p.source,
+        destination: p.destination,
+        protocol: p.protocol,
+        length: p.length,
+        info: p.info,
+        issue: p.issue,
+        expert: p.expert,
+      });
   }
   let bucket = Math.floor(p.time / s.interval);
   s.activity.set(bucket, (s.activity.get(bucket) || 0) + p.length);
@@ -1650,6 +1684,14 @@ async function buildSelectionIndex(capture, filter, fields) {
   let reader, writeError, lastNo = 0;
   const summary = createSummary(), started = performance.now();
   output.on("error", (error) => { writeError = error; });
+  let pendingRefs = [];
+  const flushRefs = async () => {
+    if (writeError) throw writeError;
+    if (!pendingRefs.length) return;
+    const chunk = Buffer.concat(pendingRefs);
+    pendingRefs = [];
+    if (!output.write(chunk)) await once(output, "drain");
+  };
   try {
     reader = await frameReader(capture.index);
     const append = async (line) => {
@@ -1659,8 +1701,8 @@ async function buildSelectionIndex(capture, filter, fields) {
       lastNo = no;
       const row = await reader.get(no);
       updateSummary(summary, row.record);
-      if (writeError) throw writeError;
-      if (!output.write(encodeReference(row))) await once(output, "drain");
+      pendingRefs.push(encodeReference(row));
+      if (pendingRefs.length >= 4096) await flushRefs();
     };
     const frames = await fastFrameNumbers(capture, filter);
     if (frames) {
@@ -1670,6 +1712,7 @@ async function buildSelectionIndex(capture, filter, fields) {
         capture, timeout: Number(process.env.PARSE_TIMEOUT_MS) || 600000, onLine: append,
       });
     }
+    await flushRefs();
     output.end();
     await once(output, "finish");
     return { path, sourcePath: capture.index.path, kind: "selection", fields,
@@ -1724,9 +1767,8 @@ export async function getIndex(
     capture.queries.delete(key);
     retireQuery(value);
   }
-  const snapshot = { ...capture };
   const promise = buildIndex(
-    snapshot,
+    capture,
     filter,
     false,
     extraDecodeAs,
@@ -1790,6 +1832,12 @@ function sortFieldValue(record, field) {
   return record.fields?.[field] ?? null;
 }
 
+const sortCollator = new Intl.Collator("zh-CN", {
+  numeric: true,
+  sensitivity: "base",
+});
+const SORTED_CACHE_LIMIT = 6;
+
 function compareSortEntries(left, right, direction) {
   const a = left.value,
     b = right.value,
@@ -1802,11 +1850,7 @@ function compareSortEntries(left, right, direction) {
   let result;
   if (Number.isFinite(aNumber) && Number.isFinite(bNumber))
     result = aNumber - bNumber;
-  else
-    result = String(a).localeCompare(String(b), "zh-CN", {
-      numeric: true,
-      sensitivity: "base",
-    });
+  else result = sortCollator.compare(String(a), String(b));
   return result === 0
     ? left.record.no - right.record.no
     : (direction === "desc" ? -1 : 1) * result;
@@ -1829,8 +1873,8 @@ async function buildSortedIndex(index, field, direction) {
   };
   try {
     for await (const record of indexRecords(index)) {
-        chunk.push({ record, value: sortFieldValue(record, field) });
-        if (chunk.length >= chunkSize) await flushChunk();
+      chunk.push({ record, value: sortFieldValue(record, field) });
+      if (chunk.length >= chunkSize) await flushChunk();
     }
     await flushChunk();
   } catch (error) {
@@ -1840,10 +1884,42 @@ async function buildSortedIndex(index, field, direction) {
   const outputPath = join(dirname(index.path), `.sorted-${randomUUID()}.jsonl`);
   const output = createWriteStream(outputPath, { flags: "w" });
   const iterators = [];
-  const current = [];
+  const heap = [];
+  const heapPush = (item) => {
+    heap.push(item);
+    let idx = heap.length - 1;
+    while (idx > 0) {
+      const parent = (idx - 1) >> 1;
+      if (compareSortEntries(heap[idx], heap[parent], direction) >= 0) break;
+      [heap[idx], heap[parent]] = [heap[parent], heap[idx]];
+      idx = parent;
+    }
+  };
+  const heapPop = () => {
+    const top = heap[0];
+    const last = heap.pop();
+    if (heap.length) {
+      heap[0] = last;
+      let idx = 0;
+      const len = heap.length;
+      while (true) {
+        let smallest = idx;
+        const left = (idx << 1) + 1;
+        const right = left + 1;
+        if (left < len && compareSortEntries(heap[left], heap[smallest], direction) < 0)
+          smallest = left;
+        if (right < len && compareSortEntries(heap[right], heap[smallest], direction) < 0)
+          smallest = right;
+        if (smallest === idx) break;
+        [heap[idx], heap[smallest]] = [heap[smallest], heap[idx]];
+        idx = smallest;
+      }
+    }
+    return top;
+  };
   try {
-    for (const path of chunks) {
-      const stream = createReadStream(path, { encoding: "utf8" });
+    for (let i = 0; i < chunks.length; i++) {
+      const stream = createReadStream(chunks[i], { encoding: "utf8" });
       const lineReader = createInterface({
         input: stream,
         crlfDelay: Infinity,
@@ -1851,40 +1927,44 @@ async function buildSortedIndex(index, field, direction) {
       const iterator = lineReader[Symbol.asyncIterator]();
       iterators.push({ stream, lineReader, iterator });
       const next = await iterator.next();
-      current.push(next.done ? null : JSON.parse(next.value));
+      if (!next.done) {
+        const record = JSON.parse(next.value);
+        heapPush({ record, value: sortFieldValue(record, field), chunkIndex: i });
+      }
     }
     const offsets = [0];
     let bytes = 0,
       count = 0;
-    while (current.some(Boolean)) {
-      let winner = -1;
-      for (let i = 0; i < current.length; i++) {
-        if (!current[i]) continue;
-        const candidate = {
-          record: current[i],
-          value: sortFieldValue(current[i], field),
-        };
-        if (
-          winner < 0 ||
-          compareSortEntries(
-            candidate,
-            {
-              record: current[winner],
-              value: sortFieldValue(current[winner], field),
-            },
-            direction,
-          ) < 0
-        )
-          winner = i;
-      }
-      const record = JSON.stringify(current[winner]) + "\n";
-      if (!output.write(record)) await once(output, "drain");
-      bytes += Buffer.byteLength(record);
+    let outBatch = [],
+      outBatchBytes = 0;
+    const flushOut = async () => {
+      if (!outBatch.length) return;
+      const text = outBatch.join("");
+      outBatch = [];
+      outBatchBytes = 0;
+      if (!output.write(text)) await once(output, "drain");
+    };
+    while (heap.length) {
+      const winner = heapPop();
+      const record = JSON.stringify(winner.record) + "\n";
+      const recordBytes = Buffer.byteLength(record);
+      outBatch.push(record);
+      outBatchBytes += recordBytes;
+      bytes += recordBytes;
       count++;
       if (count % 100 === 0) offsets.push(bytes);
-      const next = await iterators[winner].iterator.next();
-      current[winner] = next.done ? null : JSON.parse(next.value);
+      if (outBatchBytes >= 256 * 1024) await flushOut();
+      const next = await iterators[winner.chunkIndex].iterator.next();
+      if (!next.done) {
+        const nextRecord = JSON.parse(next.value);
+        heapPush({
+          record: nextRecord,
+          value: sortFieldValue(nextRecord, field),
+          chunkIndex: winner.chunkIndex,
+        });
+      }
     }
+    await flushOut();
     output.end();
     await once(output, "finish");
     return {
@@ -1915,9 +1995,23 @@ async function buildSortedIndex(index, field, direction) {
 async function sortedIndexFor(index, field, direction) {
   index.sorted ||= new Map();
   const key = `${field}:${direction}`;
-  if (!index.sorted.has(key))
-    index.sorted.set(key, buildSortedIndex(index, field, direction));
-  return index.sorted.get(key);
+  if (index.sorted.has(key)) {
+    const existing = index.sorted.get(key);
+    index.sorted.delete(key);
+    index.sorted.set(key, existing);
+    return existing;
+  }
+  while (index.sorted.size >= SORTED_CACHE_LIMIT) {
+    const [oldestKey, oldestValue] = index.sorted.entries().next().value;
+    index.sorted.delete(oldestKey);
+    retireQuery(oldestValue);
+  }
+  const promise = buildSortedIndex(index, field, direction).catch((error) => {
+    if (index.sorted.get(key) === promise) index.sorted.delete(key);
+    throw error;
+  });
+  index.sorted.set(key, promise);
+  return promise;
 }
 
 export async function pageFromIndex(
@@ -1949,8 +2043,7 @@ export async function pageFromIndex(
     to = index.offsets[blockEnd] ?? index.bytes;
   const file = await open(index.path, "r");
   try {
-    const buf = Buffer.alloc(to - from);
-    await file.read(buf, 0, buf.length, from);
+    const buf = await readRange(file, from, to - from);
     const records = buf
       .toString()
       .trim()
@@ -2221,11 +2314,24 @@ async function singleClassicPcap(capture, no) {
       };
       capture.pcapOffsetState = state;
     }
-    const header = Buffer.alloc(16);
+    const scanBuf = Buffer.allocUnsafe(64 * 1024);
+    let bufOffset = -1,
+      bufLen = 0;
     while (state.packets.length < no) {
       if (state.nextOffset + 16 > stat.size) return null;
-      await file.read(header, 0, header.length, state.nextOffset);
-      const length = readLength(header, 8),
+      if (
+        bufOffset < 0 ||
+        state.nextOffset < bufOffset ||
+        state.nextOffset + 16 > bufOffset + bufLen
+      ) {
+        bufOffset = state.nextOffset;
+        const toRead = Math.min(scanBuf.length, stat.size - bufOffset);
+        const { bytesRead } = await file.read(scanBuf, 0, toRead, bufOffset);
+        if (bytesRead < 16) return null;
+        bufLen = bytesRead;
+      }
+      const rel = state.nextOffset - bufOffset;
+      const length = readLength(scanBuf, rel + 8),
         recordOffset = state.nextOffset;
       if (!length || recordOffset + 16 + length > stat.size) return null;
       state.packets.push({ recordOffset, length });
@@ -2233,8 +2339,7 @@ async function singleClassicPcap(capture, no) {
       state.nextNo++;
     }
     const packet = state.packets[no - 1],
-      record = Buffer.alloc(16 + packet.length);
-    await file.read(record, 0, record.length, packet.recordOffset);
+      record = await readRange(file, packet.recordOffset, 16 + packet.length);
     const target = join(
       capture.dir,
       `.detail-${capture.revision}-${no}-${randomUUID()}.pcap`,
@@ -2284,15 +2389,19 @@ async function packetDetailDecoder(capture, no) {
   );
 }
 async function cachedPacketDetail(capture, no) {
-  if (!capture.detailCache) capture.detailCache = new Map();
+  const revision = capture.revision || 0;
+  if (!capture.detailCache || capture.detailCacheRevision !== revision) {
+    capture.detailCache = new Map();
+    capture.detailCacheBytes = 0;
+    capture.detailCacheRevision = revision;
+  }
   if (!capture.detailPending) capture.detailPending = new Map();
-  if (!Number.isFinite(capture.detailCacheBytes)) capture.detailCacheBytes = 0;
-  const cacheKey = `${capture.revision || 0}:${no}`,
+  const cacheKey = `${revision}:${no}`,
     cached = capture.detailCache.get(cacheKey);
   if (cached) {
     capture.detailCache.delete(cacheKey);
     capture.detailCache.set(cacheKey, cached);
-    return cached;
+    return cached.detail;
   }
   if (capture.detailPending.has(cacheKey))
     return capture.detailPending.get(cacheKey);
@@ -2300,9 +2409,9 @@ async function cachedPacketDetail(capture, no) {
   capture.detailPending.set(cacheKey, pending);
   try {
     const detail = await pending;
-    const bytes = detail.bytes?.length || 0;
+    const bytes = JSON.stringify(detail).length;
     if (bytes <= DETAIL_CACHE_BYTES) {
-      capture.detailCache.set(cacheKey, detail);
+      capture.detailCache.set(cacheKey, { detail, bytes });
       capture.detailCacheBytes += bytes;
       while (
         capture.detailCache.size > DETAIL_CACHE_LIMIT ||
@@ -2311,7 +2420,7 @@ async function cachedPacketDetail(capture, no) {
         const oldestKey = capture.detailCache.keys().next().value,
           oldest = capture.detailCache.get(oldestKey);
         capture.detailCache.delete(oldestKey);
-        capture.detailCacheBytes -= oldest?.bytes?.length || 0;
+        capture.detailCacheBytes -= oldest?.bytes || 0;
       }
     }
     return detail;
@@ -2347,6 +2456,29 @@ export async function followStream(capture, transport, index) {
       });
   return { client, server, number: index, transport, chunks };
 }
+function mediaCacheGet(capture, key, loader) {
+  const revision = capture.revision || 0;
+  if (!capture.mediaCache || capture.mediaCacheRevision !== revision) {
+    capture.mediaCache = new Map();
+    capture.mediaCacheRevision = revision;
+  }
+  if (capture.mediaCache.has(key)) {
+    const cached = capture.mediaCache.get(key);
+    capture.mediaCache.delete(key);
+    capture.mediaCache.set(key, cached);
+    return cached;
+  }
+  while (capture.mediaCache.size >= 4) {
+    const oldestKey = capture.mediaCache.keys().next().value;
+    capture.mediaCache.delete(oldestKey);
+  }
+  const promise = loader().catch((error) => {
+    if (capture.mediaCache?.get(key) === promise) capture.mediaCache.delete(key);
+    throw error;
+  });
+  capture.mediaCache.set(key, promise);
+  return promise;
+}
 export async function audioFor(capture, streamIndex) {
   const stream = capture.index.summary.media[streamIndex];
   if (!stream) throw new Error("RTP 媒体流不存在");
@@ -2362,42 +2494,44 @@ export async function audioFor(capture, streamIndex) {
     throw new Error(
       "当前音频播放仅支持 PCMA / PCMU；其他编码仍可映射和查看协议解析",
     );
-  const frames = [];
-  let size = 0;
-  await run(
-    [
-      ...argsFor(capture),
-      "-Y",
-      stream.filter,
-      "-T",
-      "fields",
-      "-E",
-      "occurrence=f",
-      "-e",
-      "rtp.seq",
-      "-e",
-      "rtp.timestamp",
-      "-e",
-      "rtp.payload",
-    ],
-    {
-      capture,
-      onLine: (line) => {
-        const [seq, timestamp, hex] = line.split("\t");
-        if (hex) {
-          const payload = Buffer.from(hex.replaceAll(":", ""), "hex");
-          size += payload.length;
-          if (size > 8000 * 600) throw new Error("音频预览最多 10 分钟");
-          frames.push({
-            seq: Number(seq),
-            timestamp: Number(timestamp),
-            payload,
-          });
-        }
+  return mediaCacheGet(capture, `audio:${streamIndex}`, async () => {
+    const frames = [];
+    let size = 0;
+    await run(
+      [
+        ...argsFor(capture),
+        "-Y",
+        stream.filter,
+        "-T",
+        "fields",
+        "-E",
+        "occurrence=f",
+        "-e",
+        "rtp.seq",
+        "-e",
+        "rtp.timestamp",
+        "-e",
+        "rtp.payload",
+      ],
+      {
+        capture,
+        onLine: (line) => {
+          const [seq, timestamp, hex] = line.split("\t");
+          if (hex) {
+            const payload = Buffer.from(hex.replaceAll(":", ""), "hex");
+            size += payload.length;
+            if (size > 8000 * 600) throw new Error("音频预览最多 10 分钟");
+            frames.push({
+              seq: Number(seq),
+              timestamp: Number(timestamp),
+              payload,
+            });
+          }
+        },
       },
-    },
-  );
-  return makeWave(frames, mapping);
+    );
+    return makeWave(frames, mapping);
+  });
 }
 
 export async function waveformFor(capture, streamIndex, maxPoints = 2400) {
@@ -2412,130 +2546,136 @@ export async function waveformFor(capture, streamIndex, maxPoints = 2400) {
     ) || staticCodec(stream.pts[0]);
   if (!mapping || !["PCMA", "PCMU"].includes(mapping.codec))
     throw new Error("当前波形图仅支持 PCMA / PCMU 音频流");
-  const frames = [];
-  const sequenceTracker = createSequenceTracker();
-  let previousTimestamp = null;
-  let timestampExtended = null;
-  let timestampBias = 0;
-  await run(
-    [
-      ...argsFor(capture),
-      "-Y",
-      stream.filter,
-      "-T",
-      "fields",
-      "-E",
-      "occurrence=f",
-      "-e",
-      "frame.number",
-      "-e",
-      "frame.time_relative",
-      "-e",
-      "frame.time_epoch",
-      "-e",
-      "rtp.seq",
-      "-e",
-      "rtp.timestamp",
-      "-e",
-      "rtp.payload",
-    ],
-    {
-      capture,
-      onLine: (line) => {
-        const [no, time, epoch, seq, rawTimestamp, hex] = line.split("\t");
-        if (!hex) return;
-        const payload = Buffer.from(hex.replaceAll(":", ""), "hex");
-        const samples = [...payload].map((byte) =>
-          decodeG711(byte, mapping.codec),
-        );
-        if (!samples.length) return;
-        const min = Math.min(...samples);
-        const max = Math.max(...samples);
-        const rms = Math.sqrt(
-          samples.reduce((sum, sample) => sum + sample * sample, 0) /
-            samples.length,
-        );
-        const sequence = Number(seq);
-        const sequenceObservation = observeSequence(sequenceTracker, sequence);
-        const timestampInfo = extendTimestamp(
-          timestampExtended,
-          previousTimestamp,
-          Number(rawTimestamp),
-        );
-        if (timestampInfo.restarted && timestampExtended != null)
-          timestampBias += timestampExtended - timestampInfo.extended;
-        timestampExtended = timestampInfo.extended;
-        previousTimestamp = Number(rawTimestamp);
-        frames.push({
-          no: Number(no),
-          time: Number(time),
-          epoch: Number(epoch),
-          seq: sequence,
-          timestamp: timestampInfo.extended + timestampBias,
-          span: payload.length / mapping.clockRate,
-          min,
-          max,
-          level: rms,
-          sequenceObservation,
-        });
+  return mediaCacheGet(capture, `wave:${streamIndex}:${maxPoints}`, async () => {
+    const frames = [];
+    let totalSamples = 0;
+    const sequenceTracker = createSequenceTracker();
+    let previousTimestamp = null;
+    let timestampExtended = null;
+    let timestampBias = 0;
+    await run(
+      [
+        ...argsFor(capture),
+        "-Y",
+        stream.filter,
+        "-T",
+        "fields",
+        "-E",
+        "occurrence=f",
+        "-e",
+        "frame.number",
+        "-e",
+        "frame.time_relative",
+        "-e",
+        "frame.time_epoch",
+        "-e",
+        "rtp.seq",
+        "-e",
+        "rtp.timestamp",
+        "-e",
+        "rtp.payload",
+      ],
+      {
+        capture,
+        onLine: (line) => {
+          const [no, time, epoch, seq, rawTimestamp, hex] = line.split("\t");
+          if (!hex) return;
+          const payload = Buffer.from(hex.replaceAll(":", ""), "hex");
+          if (!payload.length) return;
+          totalSamples += payload.length;
+          if (totalSamples > 8000 * 600 || frames.length >= 300000)
+            throw new Error("波形预览最多 10 分钟，请先裁剪抓包");
+          let min = Infinity,
+            max = -Infinity,
+            sumSq = 0;
+          for (let i = 0; i < payload.length; i++) {
+            const sample = decodeG711(payload[i], mapping.codec);
+            if (sample < min) min = sample;
+            if (sample > max) max = sample;
+            sumSq += sample * sample;
+          }
+          const rms = Math.sqrt(sumSq / payload.length);
+          const sequence = Number(seq);
+          const sequenceObservation = observeSequence(sequenceTracker, sequence);
+          const timestampInfo = extendTimestamp(
+            timestampExtended,
+            previousTimestamp,
+            Number(rawTimestamp),
+          );
+          if (timestampInfo.restarted && timestampExtended != null)
+            timestampBias += timestampExtended - timestampInfo.extended;
+          timestampExtended = timestampInfo.extended;
+          previousTimestamp = Number(rawTimestamp);
+          frames.push({
+            no: Number(no),
+            time: Number(time),
+            epoch: Number(epoch),
+            seq: sequence,
+            timestamp: timestampInfo.extended + timestampBias,
+            span: payload.length / mapping.clockRate,
+            min,
+            max,
+            level: rms,
+            sequenceObservation,
+          });
+        },
       },
-    },
-  );
-  const sequenceResult = finishSequenceTracker(sequenceTracker);
-  for (let index = 0; index < frames.length; index += 1)
-    frames[index].lostBefore =
-      sequenceResult.observations[index]?.lostBefore || 0;
-  for (const frame of frames) delete frame.sequenceObservation;
-  const firstTimestamp = frames.find((frame) =>
-    Number.isFinite(frame.timestamp),
-  )?.timestamp;
-  const firstTime =
-    frames.find((frame) => Number.isFinite(frame.time))?.time ?? 0;
-  const firstEpoch =
-    frames.find((frame) => Number.isFinite(frame.epoch))?.epoch ?? null;
-  for (const frame of frames) {
-    frame.offset =
-      Number.isFinite(firstTimestamp) && Number.isFinite(frame.timestamp)
-        ? (frame.timestamp - firstTimestamp) / mapping.clockRate
-        : Math.max(0, (frame.time || 0) - firstTime);
-  }
-  const duration = Math.max(
-    0,
-    ...frames.map((frame) => (frame.offset || 0) + (frame.span || 0)),
-  );
-  if (frames.length <= maxPoints) {
+    );
+    const sequenceResult = finishSequenceTracker(sequenceTracker);
+    for (let index = 0; index < frames.length; index += 1)
+      frames[index].lostBefore =
+        sequenceResult.observations[index]?.lostBefore || 0;
+    for (const frame of frames) delete frame.sequenceObservation;
+    const firstTimestamp = frames.find((frame) =>
+      Number.isFinite(frame.timestamp),
+    )?.timestamp;
+    const firstTime =
+      frames.find((frame) => Number.isFinite(frame.time))?.time ?? 0;
+    const firstEpoch =
+      frames.find((frame) => Number.isFinite(frame.epoch))?.epoch ?? null;
+    let duration = 0;
+    for (const frame of frames) {
+      frame.offset =
+        Number.isFinite(firstTimestamp) && Number.isFinite(frame.timestamp)
+          ? (frame.timestamp - firstTimestamp) / mapping.clockRate
+          : Math.max(0, (frame.time || 0) - firstTime);
+      const end = (frame.offset || 0) + (frame.span || 0);
+      if (end > duration) duration = end;
+    }
+    if (frames.length <= maxPoints) {
+      return {
+        stream: streamIndex,
+        codec: mapping.codec,
+        clockRate: mapping.clockRate,
+        packets: frames,
+        duration,
+        startTime: firstTime,
+        startEpoch: firstEpoch,
+        sampled: false,
+      };
+    }
+    const step = frames.length / maxPoints;
+    const packets = [];
+    for (let index = 0; index < maxPoints; index += 1) {
+      const start = Math.floor(index * step);
+      const end = Math.min(frames.length, Math.floor((index + 1) * step));
+      const bucket = frames.slice(start, Math.max(start + 1, end));
+      packets.push(
+        bucket.reduce((best, frame) => (frame.level > best.level ? frame : best)),
+      );
+    }
     return {
       stream: streamIndex,
       codec: mapping.codec,
       clockRate: mapping.clockRate,
-      packets: frames,
+      packets,
       duration,
       startTime: firstTime,
       startEpoch: firstEpoch,
-      sampled: false,
+      sampled: true,
+      originalPackets: frames.length,
     };
-  }
-  const step = frames.length / maxPoints;
-  const packets = [];
-  for (let index = 0; index < maxPoints; index += 1) {
-    const start = Math.floor(index * step);
-    const end = Math.min(frames.length, Math.floor((index + 1) * step));
-    const bucket = frames.slice(start, Math.max(start + 1, end));
-    packets.push(
-      bucket.reduce((best, frame) => (frame.level > best.level ? frame : best)),
-    );
-  }
-  return {
-    stream: streamIndex,
-    codec: mapping.codec,
-    clockRate: mapping.clockRate,
-    packets,
-    duration,
-    startTime: firstTime,
-    startEpoch: firstEpoch,
-    sampled: true,
-    originalPackets: frames.length,
-  };
+  });
 }
 export async function exportCapture(capture, filter, path, extraDecodeAs = []) {
   await run(

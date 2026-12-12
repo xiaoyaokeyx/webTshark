@@ -309,7 +309,13 @@ export function observeSequence(tracker, sequence) {
   if (!tracker.initialized) {
     tracker.initialized = true;
     tracker.highest = raw;
-    tracker.segments.push({ segment: tracker.segment, ranges: tracker.ranges });
+    tracker.segments.push({
+      segment: tracker.segment,
+      ranges: tracker.ranges,
+      duplicates: 0,
+      unique: 0,
+      reordered: 0,
+    });
   }
   let extended = extendSequence(raw, tracker.highest);
   const wasBehind = tracker.initialized && extended < tracker.highest;
@@ -321,7 +327,13 @@ export function observeSequence(tracker, sequence) {
     tracker.segment += 1;
     tracker.highest = raw;
     tracker.ranges = [];
-    tracker.segments.push({ segment: tracker.segment, ranges: tracker.ranges });
+    tracker.segments.push({
+      segment: tracker.segment,
+      ranges: tracker.ranges,
+      duplicates: 0,
+      unique: 0,
+      reordered: 0,
+    });
     extended = raw;
   }
   if (wasBehind && !restarted) tracker.reordered += 1;
@@ -358,7 +370,7 @@ export function observeSequence(tracker, sequence) {
   const current = tracker.segments.at(-1);
   if (duplicate) current.duplicates += 1;
   else current.unique += 1;
-  if (wasBehind && !restarted) current.reordered = (current.reordered || 0) + 1;
+  if (wasBehind && !restarted) current.reordered += 1;
   if (tracker.retainObservations) tracker.observations.push(observation);
   return observation;
 }
@@ -425,19 +437,23 @@ export function extendTimestamp(previousExtended, previousRaw, raw) {
     return { extended: value, restarted: true };
   return { extended: previousExtended + delta, restarted: false };
 }
+const PCMU_TABLE = new Int16Array(256);
+const PCMA_TABLE = new Int16Array(256);
+for (let byte = 0; byte < 256; byte++) {
+  const u = ~byte & 255;
+  let un = ((u & 15) << 3) + 132;
+  un <<= (u & 112) >> 4;
+  PCMU_TABLE[byte] = u & 128 ? 132 - un : un - 132;
+
+  const a = byte ^ 0x55;
+  let an = (a & 15) << 4;
+  const seg = (a & 112) >> 4;
+  an += seg ? 264 : 8;
+  if (seg > 1) an <<= seg - 1;
+  PCMA_TABLE[byte] = a & 128 ? an : -an;
+}
 export function decodeG711(byte, codec) {
-  if (codec === "PCMU") {
-    const b = ~byte & 255;
-    let n = ((b & 15) << 3) + 132;
-    n <<= (b & 112) >> 4;
-    return b & 128 ? 132 - n : n - 132;
-  }
-  const b = byte ^ 0x55;
-  let n = (b & 15) << 4;
-  const seg = (b & 112) >> 4;
-  n += seg ? 264 : 8;
-  if (seg > 1) n <<= seg - 1;
-  return b & 128 ? n : -n;
+  return codec === "PCMU" ? PCMU_TABLE[byte & 255] : PCMA_TABLE[byte & 255];
 }
 export function makeWave(frames, mapping) {
   if (
@@ -461,30 +477,29 @@ export function makeWave(frames, mapping) {
   );
   if (length > 8000 * 600)
     throw new Error("音频预览最多 10 分钟，请先裁剪抓包");
-  const samples = Buffer.alloc(length * 2);
+  const dataBytes = length * 2;
+  const wav = Buffer.alloc(44 + dataBytes);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(36 + dataBytes, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24);
+  wav.writeUInt32LE(16000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(dataBytes, 40);
+  const table = mapping.codec === "PCMU" ? PCMU_TABLE : PCMA_TABLE;
   const seen = new Set();
   for (const frame of ordered) {
     const key = `${frame.seq}:${frame.timestamp}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    const baseOffset = 44 + frame.offset * 2;
     for (let i = 0; i < frame.payload.length; i++)
-      samples.writeInt16LE(
-        decodeG711(frame.payload[i], mapping.codec),
-        (frame.offset + i) * 2,
-      );
+      wav.writeInt16LE(table[frame.payload[i]], baseOffset + i * 2);
   }
-  const header = Buffer.alloc(44);
-  header.write("RIFF");
-  header.writeUInt32LE(36 + samples.length, 4);
-  header.write("WAVEfmt ", 8);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(8000, 24);
-  header.writeUInt32LE(16000, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write("data", 36);
-  header.writeUInt32LE(samples.length, 40);
-  return Buffer.concat([header, samples]);
+  return wav;
 }

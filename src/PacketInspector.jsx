@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import ResizableSplit, { useNarrowPanes } from "./ResizableSplit.jsx";
 import {
   ChevronDown,
@@ -380,13 +380,30 @@ export function ContextMenu({
     </div>
   );
 }
-function fieldMatches(field, search) {
-  return (
-    `${field.name} ${field.label} ${field.value}`
+function collectMatchedNodes(layers, needle) {
+  const matched = new Set();
+  const visit = (field) => {
+    let hit = `${field.name} ${field.label} ${field.value}`
       .toLowerCase()
-      .includes(search.toLowerCase()) ||
-    field.fields?.some((f) => fieldMatches(f, search))
-  );
+      .includes(needle);
+    if (field.fields?.length) {
+      for (const child of field.fields) {
+        if (visit(child)) hit = true;
+      }
+    }
+    if (hit) matched.add(field);
+    return hit;
+  };
+  for (const layer of layers || []) visit(layer);
+  return matched;
+}
+function formatHexSlice(bytes, rowStart, from, to) {
+  let out = "";
+  for (let j = from; j < to; j++) {
+    out += bytes[rowStart + j].toString(16).padStart(2, "0");
+    out += j === 7 ? "  " : " ";
+  }
+  return out;
 }
 function FieldNode({
   field,
@@ -394,14 +411,14 @@ function FieldNode({
   active,
   onSelect,
   onContext,
-  search = "",
+  matchedNodes = null,
 }) {
   const [open, setOpen] = useState(
     depth === 0 && ["rtp", "webshark_rtp", "http"].includes(field.name),
   );
   const hasChildren = field.fields?.length > 0;
-  if (search && !fieldMatches(field, search)) return null;
-  const expanded = search ? true : open;
+  if (matchedNodes && !matchedNodes.has(field)) return null;
+  const expanded = matchedNodes ? true : open;
   return (
     <div className="tree-layer">
       <button
@@ -440,7 +457,7 @@ function FieldNode({
             active={active}
             onSelect={onSelect}
             onContext={onContext}
-            search={search}
+            matchedNodes={matchedNodes}
           />
         ))}
     </div>
@@ -466,6 +483,38 @@ export default function PacketInspector({
   const narrow = useNarrowPanes();
   useEffect(() => setActive(null), [packet?.no, detail]);
   const bytes = detail?.bytes || [];
+  const matchedNodes = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return needle ? collectMatchedNodes(detail?.layers, needle) : null;
+  }, [detail?.layers, search]);
+  const asciiText = useMemo(
+    () =>
+      bytes
+        .map((b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : "·"))
+        .join(""),
+    [bytes],
+  );
+  const hexRows = useMemo(() => {
+    const rows = [];
+    for (let start = 0; start < bytes.length; start += 16) {
+      const len = Math.min(16, bytes.length - start);
+      let ascii = "";
+      for (let j = 0; j < len; j++) {
+        const b = bytes[start + j];
+        ascii += b >= 32 && b <= 126 ? String.fromCharCode(b) : "·";
+      }
+      rows.push({
+        start,
+        len,
+        offset: start.toString(16).padStart(4, "0"),
+        fullHex: formatHexSlice(bytes, start, 0, len),
+        ascii,
+      });
+    }
+    return rows;
+  }, [bytes]);
+  const hlStart = active?.pos != null ? active.pos : -1;
+  const hlEnd = hlStart >= 0 ? hlStart + (active?.size || 0) : -1;
   return (
     <ResizableSplit
       key={narrow ? "stacked" : "columns"}
@@ -555,7 +604,7 @@ export default function PacketInspector({
                 key={`${packet.no}-${f.name}-${i}`}
                 field={f}
                 active={active}
-                search={search}
+                matchedNodes={matchedNodes}
                 onSelect={setActive}
                 onContext={(e, field) =>
                   onContext({
@@ -612,13 +661,7 @@ export default function PacketInspector({
         </div>
         <div className="hex-content">
           {mode === "ascii" ? (
-            <pre className="ascii-content">
-              {bytes
-                .map((b) =>
-                  b >= 32 && b <= 126 ? String.fromCharCode(b) : "·",
-                )
-                .join("")}
-            </pre>
+            <pre className="ascii-content">{asciiText}</pre>
           ) : (
             <>
               <div className="hex-heading">
@@ -628,38 +671,36 @@ export default function PacketInspector({
                 </span>
                 <span>ASCII</span>
               </div>
-              {Array.from({ length: Math.ceil(bytes.length / 16) }, (_, i) => (
-                <div className="hex-row" key={i}>
-                  <span className="hex-offset">
-                    {(i * 16).toString(16).padStart(4, "0")}
-                  </span>
-                  <span className="hex-bytes">
-                    {bytes.slice(i * 16, i * 16 + 16).map((b, j) => (
-                      <span
-                        key={j}
-                        className={
-                          active?.pos != null &&
-                          i * 16 + j >= active.pos &&
-                          i * 16 + j < active.pos + active.size
-                            ? "byte-highlight"
-                            : ""
-                        }
-                      >
-                        {b.toString(16).padStart(2, "0")}
-                        {j === 7 ? "  " : " "}
+              {hexRows.map((row) => {
+                const rowEnd = row.start + row.len;
+                const hasHighlight =
+                  hlStart >= 0 && hlStart < rowEnd && hlEnd > row.start;
+                if (!hasHighlight) {
+                  return (
+                    <div className="hex-row" key={row.start}>
+                      <span className="hex-offset">{row.offset}</span>
+                      <span className="hex-bytes">{row.fullHex}</span>
+                      <span className="hex-ascii">{row.ascii}</span>
+                    </div>
+                  );
+                }
+                const from = Math.max(0, hlStart - row.start);
+                const to = Math.min(row.len, hlEnd - row.start);
+                return (
+                  <div className="hex-row" key={row.start}>
+                    <span className="hex-offset">{row.offset}</span>
+                    <span className="hex-bytes">
+                      {from > 0 && formatHexSlice(bytes, row.start, 0, from)}
+                      <span className="byte-highlight">
+                        {formatHexSlice(bytes, row.start, from, to)}
                       </span>
-                    ))}
-                  </span>
-                  <span className="hex-ascii">
-                    {bytes
-                      .slice(i * 16, i * 16 + 16)
-                      .map((b) =>
-                        b >= 32 && b <= 126 ? String.fromCharCode(b) : "·",
-                      )
-                      .join("")}
-                  </span>
-                </div>
-              ))}
+                      {to < row.len &&
+                        formatHexSlice(bytes, row.start, to, row.len)}
+                    </span>
+                    <span className="hex-ascii">{row.ascii}</span>
+                  </div>
+                );
+              })}
             </>
           )}
         </div>

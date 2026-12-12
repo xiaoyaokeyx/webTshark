@@ -35,6 +35,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   Star,
   Trash2,
   TriangleAlert,
@@ -66,6 +67,7 @@ import ParsingPreview from "./ParsingPreview.jsx";
 import { captureHeaderError } from "./captureFormat.js";
 import { formatStreamChunks, streamFormatGroups } from "./streamEncoding.js";
 import "./streamEncoding.css";
+import "./ui-polish.css";
 const nav = [
   ["packets", "数据包分析", Layers3],
   ["sipFlow", "SIP 时序图", PhoneCall],
@@ -850,7 +852,12 @@ export default function App() {
     [streamFormat, setStreamFormat] = useState("utf-8"),
     [streamSearch, setStreamSearch] = useState(""),
     [exportFormat, setExportFormat] = useState("pcapng"),
-    [pendingDelete, setPendingDelete] = useState(null);
+    [pendingDelete, setPendingDelete] = useState(null),
+    [showOnboarding, setShowOnboarding] = useState(
+      () => !readStorage("webshark-onboarded", false),
+    ),
+    [globalDragOver, setGlobalDragOver] = useState(false);
+  const dragDepth = useRef(0);
   const inputRef = useRef(null),
     fileRef = useRef(null),
     tableRef = useRef(null),
@@ -898,39 +905,66 @@ export default function App() {
   useEffect(() => {
     try {
       localStorage.setItem("webshark-columns", JSON.stringify(columnState));
+      localStorage.setItem("webshark-time-format", timeFormat);
+      localStorage.setItem("webshark-page-size", String(pageSize));
+    } catch {}
+  }, [columnState, timeFormat, pageSize]);
+  useEffect(() => {
+    if (columnResize.current) return;
+    try {
       localStorage.setItem(
         "webshark-column-widths",
         JSON.stringify(columnWidths),
       );
-      localStorage.setItem("webshark-time-format", timeFormat);
-      localStorage.setItem("webshark-page-size", String(pageSize));
     } catch {}
-  }, [columnState, columnWidths, timeFormat, pageSize]);
+  }, [columnWidths]);
   useEffect(() => {
     try { localStorage.setItem("webshark-time-reference", JSON.stringify(timeReference)); }
     catch {}
   }, [timeReference]);
   useEffect(() => {
+    let rafId = 0;
+    let pendingWidth = null;
+    const flushWidth = () => {
+      rafId = 0;
+      if (!pendingWidth) return;
+      const { id, width } = pendingWidth;
+      pendingWidth = null;
+      setColumnWidths((current) =>
+        current[id] === width ? current : { ...current, [id]: width },
+      );
+    };
     const move = (event) => {
       const active = columnResize.current;
       if (!active) return;
-      const width = Math.max(
-        columnMinWidths[active.id] || 72,
-        active.startWidth + event.clientX - active.startX,
+      const width = Math.round(
+        Math.max(
+          columnMinWidths[active.id] || 72,
+          active.startWidth + event.clientX - active.startX,
+        ),
       );
-      setColumnWidths((current) =>
-        current[active.id] === width
-          ? current
-          : { ...current, [active.id]: Math.round(width) },
-      );
+      pendingWidth = { id: active.id, width };
+      if (!rafId) rafId = requestAnimationFrame(flushWidth);
     };
     const stop = () => {
+      if (!columnResize.current) return;
       columnResize.current = null;
       document.body.classList.remove("resizing-columns");
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        flushWidth();
+      }
+      setColumnWidths((current) => {
+        try {
+          localStorage.setItem("webshark-column-widths", JSON.stringify(current));
+        } catch {}
+        return current;
+      });
     };
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", stop);
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", stop);
     };
@@ -1323,6 +1357,7 @@ export default function App() {
       clearTimeout(timer);
     };
   }, [capture?.id, capture?.status]);
+  const needsCapturedDelta = timeFormat === "deltaCaptured";
   useEffect(() => {
     if (!ready) return;
     const controller = new AbortController(),
@@ -1333,14 +1368,14 @@ export default function App() {
     if (markedOnly) {
       const ids = [...bookmarked];
       const marks = ids.length
-        ? `frame.number in {${ids.join(" ")}}`
+        ? `frame.number in {${ids.join(", ")}}`
         : "frame.number == 0";
       filter = combineFilter(filter, marks, "and");
     }
     api(
       capturePath(
         capture.id,
-        `/packets?filter=${encodeURIComponent(filter)}&page=${query.page}&size=${pageSize}&sort=${encodeURIComponent(columnById.get(sort.key)?.field || "frame.number")}&direction=${sort.direction}&capturedDelta=${timeFormat === "deltaCaptured" ? 1 : 0}${requestedFields.map((field) => `&field=${encodeURIComponent(field)}`).join("")}`,
+        `/packets?filter=${encodeURIComponent(filter)}&page=${query.page}&size=${pageSize}&sort=${encodeURIComponent(columnById.get(sort.key)?.field || "frame.number")}&direction=${sort.direction}&capturedDelta=${needsCapturedDelta ? 1 : 0}${requestedFields.map((field) => `&field=${encodeURIComponent(field)}`).join("")}`,
       ),
       { signal: controller.signal },
     )
@@ -1375,7 +1410,7 @@ export default function App() {
     ready,
     query,
     pageSize,
-    timeFormat,
+    needsCapturedDelta,
     sort,
     requestedFields.join(","),
     markedOnly,
@@ -1755,7 +1790,7 @@ export default function App() {
       id: `saved-${Date.now()}`,
       captureId: capture.id,
       captureName: capture.name,
-      filter: `frame.number in {${[...bookmarked].sort((a, b) => a - b).join(" ")}}`,
+      filter: `frame.number in {${[...bookmarked].sort((a, b) => a - b).join(", ")}}`,
       view: "packets",
       label: `收藏 ${bookmarked.size} 个包`,
       savedAt: Date.now(),
@@ -1916,15 +1951,56 @@ export default function App() {
     ? combineFilter(
         applied,
         bookmarked.size
-          ? `frame.number in {${[...bookmarked].join(" ")}}`
+          ? `frame.number in {${[...bookmarked].join(", ")}}`
           : "frame.number == 0",
         "and",
       )
     : applied;
+  const dismissOnboarding = () => {
+    setShowOnboarding(false);
+    try {
+      localStorage.setItem("webshark-onboarded", "true");
+    } catch {}
+  };
   return (
     <div
       className={`app ${compact ? "compact" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}
+      onDragEnter={(e) => {
+        if (!e.dataTransfer?.types?.includes("Files")) return;
+        e.preventDefault();
+        dragDepth.current += 1;
+        setGlobalDragOver(true);
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer?.types?.includes("Files")) return;
+        e.preventDefault();
+      }}
+      onDragLeave={(e) => {
+        if (!e.dataTransfer?.types?.includes("Files")) return;
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (dragDepth.current === 0) setGlobalDragOver(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer?.files?.length) return;
+        e.preventDefault();
+        dragDepth.current = 0;
+        setGlobalDragOver(false);
+        const file = e.dataTransfer.files[0];
+        if (file && !uploading) {
+          setModal("import");
+          acceptFile(file);
+        }
+      }}
     >
+      {globalDragOver && (
+        <div className="global-drop-overlay" role="presentation">
+          <div className="global-drop-card">
+            <Upload size={32} />
+            <strong>释放即可导入抓包文件</strong>
+            <span>支持 PCAP / PCAPNG / CAP · 按文件头自动识别</span>
+          </div>
+        </div>
+      )}
       {sidebarOpen && (
         <button
           className="sidebar-scrim"
@@ -2459,8 +2535,73 @@ export default function App() {
                       )}
                     </div>
                   </div>
+                  <div className="filter-examples-bar">
+                    <span>常用示例：</span>
+                    {[
+                      "ip.addr == 192.168.1.1",
+                      "tcp.port == 80",
+                      "sip || rtp",
+                      "http.request",
+                    ].map((sample) => (
+                      <button
+                        key={sample}
+                        type="button"
+                        className="filter-example-chip"
+                        onClick={() => {
+                          setExpression(sample);
+                          inputRef.current?.focus();
+                        }}
+                      >
+                        {sample}
+                      </button>
+                    ))}
+                  </div>
                 </PacketMenu>
               </section>
+              {showOnboarding && (
+                <div className="onboarding-strip" role="region" aria-label="新手快速上手">
+                  <div className="onboarding-steps">
+                    <span className="onboarding-badge">
+                      <Sparkles size={12} />
+                      3 步上手
+                    </span>
+                    <button
+                      type="button"
+                      className="onboarding-chip"
+                      onClick={() => {
+                        setImportFile(null);
+                        setImportError("");
+                        setModal("import");
+                      }}
+                    >
+                      <strong>1.</strong> 拖拽或点击「+ 打开」导入 PCAP
+                    </button>
+                    <button
+                      type="button"
+                      className="onboarding-chip"
+                      onClick={() => inputRef.current?.focus()}
+                    >
+                      <strong>2.</strong> 按 ⌘K 过滤或点「过滤选项」
+                    </button>
+                    <button
+                      type="button"
+                      className="onboarding-chip"
+                      onClick={() => setModal("help")}
+                    >
+                      <strong>3.</strong> 右键包行：追踪流 / 过滤 / 解码
+                    </button>
+                  </div>
+                  <div className="onboarding-actions">
+                    <button
+                      type="button"
+                      className="onboarding-dismiss"
+                      onClick={dismissOnboarding}
+                    >
+                      不再提示
+                    </button>
+                  </div>
+                </div>
+              )}
               <PacketWorkspace>
                 <section
                   className={`packet-panel ${loading ? "is-loading" : ""}`}
@@ -2837,7 +2978,11 @@ export default function App() {
                       <div className="empty-state">
                         <Search size={27} />
                         <strong>没有匹配的数据包</strong>
-                        <p>调整过滤表达式，或返回全部数据包。</p>
+                        <p>
+                          {applied
+                            ? `当前过滤「${applied}」未命中任何数据包，可修改条件或清除筛选。`
+                            : "调整过滤表达式，或返回全部数据包。"}
+                        </p>
                         <button
                           className="button secondary"
                           onClick={() => apply("")}
@@ -3295,6 +3440,8 @@ export default function App() {
           captures={captures}
           capture={capture}
           filter={applied}
+          selectedNo={selected?.no ?? selectedNo ?? 0}
+          pageSize={pageSize}
           onClose={() => setFeature(null)}
           onOpen={selectCapture}
           onLocate={locatePacket}
@@ -4160,6 +4307,23 @@ export default function App() {
               此版本未覆盖 Wireshark 全部功能。其他音视频编码的播放、TLS/SRTP
               解密与多用户权限尚未接入。
             </Notice>
+            {!showOnboarding && (
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="button secondary"
+                  onClick={() => {
+                    setShowOnboarding(true);
+                    try {
+                      localStorage.removeItem("webshark-onboarded");
+                    } catch {}
+                    setModal(null);
+                  }}
+                >
+                  显示工作区 3 步新手引导
+                </button>
+              </div>
+            )}
           </div>
         </Modal>
       )}

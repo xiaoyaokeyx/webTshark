@@ -12,6 +12,16 @@ const apiPort =
   Number(process.env.WEBSHARK_API_PORT || process.env.PORT) || 3001;
 export default defineConfig({
   plugins: [react()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          react: ["react", "react-dom"],
+          icons: ["lucide-react"],
+        },
+      },
+    },
+  },
   server: {
     allowedHosts: ["terminal.local"],
     proxy: { "/api": `http://${apiHostUrl}:${apiPort}` },

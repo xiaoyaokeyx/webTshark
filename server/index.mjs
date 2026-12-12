@@ -4,6 +4,7 @@ import {
   mkdir,
   readFile,
   writeFile,
+  rename,
   readdir,
   rm,
   stat,
@@ -13,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
+import { gzipSync } from "node:zlib";
 import {
   initEngine,
   engineVersion,
@@ -85,7 +87,9 @@ async function save(c) {
   const data = snapshot(c);
   data.engineSignature = c.engineSignature;
   if (c.index) data.index = { ...c.index, sorted: undefined };
-  await writeFile(join(c.dir, "manifest.json"), JSON.stringify(data));
+  const tmp = join(c.dir, `.manifest-${randomUUID()}.tmp`);
+  await writeFile(tmp, JSON.stringify(data));
+  await rename(tmp, join(c.dir, "manifest.json"));
 }
 for (const name of await readdir(dataRoot)) {
   if (!/^[a-f0-9-]{36}$/.test(name)) continue;
@@ -183,6 +187,8 @@ async function analyze(c, config = c.config) {
   c.revision++;
   c.queries.clear();
   c.relationQueries?.clear();
+  c.diagnosticsCache?.clear();
+  c.sipMediaCache = null;
   try {
     await prepare(c);
     const index = await buildIndex(c, "", true);
@@ -243,21 +249,38 @@ async function newCapture(name, demo = false) {
   captures.set(id, c);
   return c;
 }
-function json(res, value, status = 200) {
+function json(res, value, status = 200, req = null) {
+  const payload = Buffer.from(JSON.stringify(value));
+  const acceptEncoding = req?.headers?.["accept-encoding"] || "";
+  if (payload.length >= 2048 && /\bgzip\b/i.test(acceptEncoding)) {
+    const compressed = gzipSync(payload, { level: 4 });
+    res.writeHead(status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Encoding": "gzip",
+      Vary: "Accept-Encoding",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+    return res.end(compressed);
+  }
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
   });
-  res.end(JSON.stringify(value));
+  res.end(payload);
 }
-async function readJson(req) {
-  let text = "";
+async function readJson(req, maxBytes = 64 * 1024) {
+  const chunks = [];
+  let total = 0;
   for await (const chunk of req) {
-    text += chunk;
-    if (text.length > 64 * 1024)
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes)
       throw Object.assign(new Error("请求过大"), { status: 413 });
+    chunks.push(buf);
   }
+  const text = Buffer.concat(chunks).toString("utf8");
   try {
     return JSON.parse(text || "{}");
   } catch {
@@ -266,19 +289,17 @@ async function readJson(req) {
 }
 function requestGuard(req) {
   const host = req.headers.host || "";
-  const allowed = (
-    process.env.ALLOWED_HOSTS
-      ? process.env.ALLOWED_HOSTS.split(",")
-      : [
-          "127.0.0.1",
-          "localhost",
-          "[::1]",
-          listenHost,
-          ...(listenHost === "0.0.0.0" || listenHost === "::" ? ["*"] : []),
-        ]
-  )
-    .map((value) => value.trim())
-    .filter(Boolean);
+  const explicitAllowed = process.env.ALLOWED_HOSTS
+    ? process.env.ALLOWED_HOSTS.split(",")
+        .map((value) => value.trim())
+        .filter(Boolean)
+    : null;
+  const localHosts = ["127.0.0.1", "localhost", "[::1]"];
+  const allowed = explicitAllowed || [
+    ...localHosts,
+    listenHost,
+    ...(listenHost === "0.0.0.0" || listenHost === "::" ? ["*"] : []),
+  ];
   const hostname = host.replace(/:\d+$/, "");
   if (!allowed.includes("*") && !allowed.includes(hostname))
     throw Object.assign(
@@ -286,17 +307,28 @@ function requestGuard(req) {
       { status: 403 },
     );
   if (req.headers.origin) {
-    const origin = new URL(req.headers.origin);
+    let origin;
+    try {
+      origin = new URL(req.headers.origin);
+    } catch {
+      throw Object.assign(new Error("不允许的跨站请求"), { status: 403 });
+    }
     const same = origin.host === host;
     const originHostname = origin.hostname.includes(":")
       ? `[${origin.hostname}]`
       : origin.hostname;
-    const originAllowed =
-      allowed.includes("*") || allowed.includes(originHostname);
+    const devOriginAllowed =
+      localHosts.includes(originHostname) ||
+      originHostname === hostname ||
+      (explicitAllowed &&
+        !explicitAllowed.includes("*") &&
+        explicitAllowed.includes(originHostname));
     const development =
-      (originAllowed && ["5173", "5174"].includes(origin.port)) ||
+      (devOriginAllowed && ["5173", "5174"].includes(origin.port)) ||
       (process.env.WEBSHARK_DEV_ORIGINS || "")
         .split(",")
+        .map((v) => v.trim())
+        .filter(Boolean)
         .includes(origin.origin);
     if (!same && !development)
       throw Object.assign(new Error("不允许的跨站请求"), { status: 403 });
@@ -304,7 +336,7 @@ function requestGuard(req) {
 }
 // Rebuild saved results when the TShark version or configured Lua files changed.
 for (const c of captures.values())
-  if (!engineError && c.status === "ready" && (luaScriptNames().length || c.engineSignature !== engineSignature))
+  if (!engineError && c.status === "ready" && c.engineSignature !== engineSignature)
     schedule(c);
 const server = http.createServer(async (req, res) => {
   try {
@@ -515,52 +547,95 @@ const server = http.createServer(async (req, res) => {
         getCapture(c.id, true);
         requireEngine();
         if (action === "report" || action === "diagnostics") {
-          const resolved = await resolveFilter(
-            c,
-            url.searchParams.get("filter") || "",
-          );
-          const report = await diagnose(resolved.index);
+          const filter = url.searchParams.get("filter") || "";
+          c.diagnosticsCache ||= new Map();
+          let reportPromise = c.diagnosticsCache.get(filter);
+          if (!reportPromise) {
+            while (c.diagnosticsCache.size >= 4) {
+              const oldest = c.diagnosticsCache.keys().next().value;
+              c.diagnosticsCache.delete(oldest);
+            }
+            reportPromise = resolveFilter(c, filter)
+              .then((resolved) => diagnose(resolved.index))
+              .catch((error) => {
+                if (c.diagnosticsCache?.get(filter) === reportPromise)
+                  c.diagnosticsCache.delete(filter);
+                throw error;
+              });
+            c.diagnosticsCache.set(filter, reportPromise);
+          }
+          const report = await reportPromise;
           if (url.searchParams.get("format") === "html") {
+            const html = Buffer.from(reportHtml(report, c.name));
+            const acceptEncoding = req.headers["accept-encoding"] || "";
+            if (html.length >= 2048 && /\bgzip\b/i.test(acceptEncoding)) {
+              res.writeHead(200, {
+                "Content-Type": "text/html; charset=utf-8",
+                "Content-Encoding": "gzip",
+                Vary: "Accept-Encoding",
+                "Content-Disposition":
+                  'attachment; filename="webtshark-report.html"',
+              });
+              return res.end(gzipSync(html, { level: 4 }));
+            }
             res.writeHead(200, {
               "Content-Type": "text/html; charset=utf-8",
               "Content-Disposition":
                 'attachment; filename="webtshark-report.html"',
             });
-            return res.end(reportHtml(report, c.name));
+            return res.end(html);
           }
-          return json(res, report);
+          return json(res, report, 200, req);
         }
         if (action === "traffic" && method === "GET") {
           const filter = url.searchParams.get("filter") || "";
           const { index } = await resolveFilter(c, filter);
-          return json(res, {
-            filter,
-            count: index.count,
-            interval: index.summary.interval,
-            activity: index.summary.activity,
-          });
+          return json(
+            res,
+            {
+              filter,
+              count: index.count,
+              interval: index.summary.interval,
+              activity: index.summary.activity,
+            },
+            200,
+            req,
+          );
         }
         if (action === "sip-media" && method === "GET") {
-          const calls = new Map();
-          for await (const packet of indexRecords(c.index)) {
-            const id = packet.fields?.["sip.Call-ID"];
-            const raw = packet.fields?.["sip.msg_body"] || "";
-            if (!id || !raw) continue;
-            const body = /^(?:[0-9a-f]{2}:?)+$/i.test(raw)
-              ? Buffer.from(raw.replaceAll(":", ""), "hex").toString("utf8")
-              : raw;
-            const address = body.match(/^c=IN IP[46]\s+([^\s]+)/m)?.[1];
-            const ports = [...body.matchAll(/^m=(?:audio|video)\s+(\d+)\b/gm)]
-              .map((match) => Number(match[1])).filter((port) => port > 0);
-            if (!ports.length || !address) continue;
-            if (!calls.has(id) && calls.size >= 2000) continue;
-            const call = calls.get(id) || { id, media: [] };
-            for (const port of ports)
-              if (!call.media.some((item) => item.address === address && item.port === port))
-                call.media.push({ address, port });
-            calls.set(id, call);
+          if (!c.sipMediaCache) {
+            c.sipMediaCache = (async () => {
+              const calls = new Map();
+              for await (const packet of indexRecords(c.index)) {
+                const id = packet.fields?.["sip.Call-ID"];
+                const raw = packet.fields?.["sip.msg_body"] || "";
+                if (!id || !raw) continue;
+                const body = /^(?:[0-9a-f]{2}:?)+$/i.test(raw)
+                  ? Buffer.from(raw.replaceAll(":", ""), "hex").toString("utf8")
+                  : raw;
+                const address = body.match(/^c=IN IP[46]\s+([^\s]+)/m)?.[1];
+                const ports = [...body.matchAll(/^m=(?:audio|video)\s+(\d+)\b/gm)]
+                  .map((match) => Number(match[1]))
+                  .filter((port) => port > 0);
+                if (!ports.length || !address) continue;
+                if (!calls.has(id) && calls.size >= 2000) continue;
+                const call = calls.get(id) || { id, media: [] };
+                for (const port of ports)
+                  if (
+                    !call.media.some(
+                      (item) => item.address === address && item.port === port,
+                    )
+                  )
+                    call.media.push({ address, port });
+                calls.set(id, call);
+              }
+              return { calls: [...calls.values()] };
+            })().catch((error) => {
+              c.sipMediaCache = null;
+              throw error;
+            });
           }
-          return json(res, { calls: [...calls.values()] });
+          return json(res, await c.sipMediaCache, 200, req);
         }
         if (action === "locate" && method === "GET") {
           const idx = (
@@ -574,16 +649,73 @@ const server = http.createServer(async (req, res) => {
               Math.max(1, Number(url.searchParams.get("size")) || 100),
             );
           const text = (url.searchParams.get("text") || "").toLowerCase();
+          if (idx === c.index && idx.kind !== "selection") {
+            if (mode === "number") {
+              if (Number.isInteger(target) && target >= 1 && target <= idx.count)
+                return json(res, {
+                  no: target,
+                  page: Math.floor((target - 1) / size),
+                });
+              throw Object.assign(new Error("未找到匹配数据包"), { status: 404 });
+            }
+            if (mode === "time" && Number.isFinite(time) && idx.count > 0) {
+              const blocks = Math.ceil(idx.count / 100);
+              let lo = 0,
+                hi = blocks - 1,
+                candidateBlock = blocks;
+              while (lo <= hi) {
+                const mid = (lo + hi) >>> 1;
+                const blockPackets = await pageFromIndex(idx, mid, 100);
+                if (blockPackets.length && blockPackets.at(-1).time >= time) {
+                  candidateBlock = mid;
+                  hi = mid - 1;
+                } else {
+                  lo = mid + 1;
+                }
+              }
+              if (candidateBlock < blocks) {
+                const blockPackets = await pageFromIndex(idx, candidateBlock, 100);
+                for (let i = 0; i < blockPackets.length; i++) {
+                  if (blockPackets[i].time >= time) {
+                    const row = candidateBlock * 100 + i;
+                    return json(res, {
+                      no: blockPackets[i].no,
+                      page: Math.floor(row / size),
+                    });
+                  }
+                }
+              }
+              throw Object.assign(new Error("未找到匹配数据包"), { status: 404 });
+            }
+          }
           let row = 0;
           for await (const p of indexRecords(idx)) {
-            if (
-              (mode === "number" && p.no === target) ||
-              (mode === "time" && p.time >= time) ||
-              (mode === "issue" && p.no > target && (p.issue || p.expert)) ||
-              (mode === "search" &&
-                p.no > target &&
-                JSON.stringify(p.fields).toLowerCase().includes(text))
-            )
+            let matched = false;
+            if (mode === "number") matched = p.no === target;
+            else if (mode === "time") matched = p.time >= time;
+            else if (mode === "issue")
+              matched = p.no > target && Boolean(p.issue || p.expert);
+            else if (mode === "search" && p.no > target && text) {
+              if (
+                String(p.info || "").toLowerCase().includes(text) ||
+                String(p.protocol || "").toLowerCase().includes(text) ||
+                String(p.source || "").toLowerCase().includes(text) ||
+                String(p.destination || "").toLowerCase().includes(text)
+              ) {
+                matched = true;
+              } else if (p.fields) {
+                for (const key in p.fields) {
+                  if (
+                    key.toLowerCase().includes(text) ||
+                    String(p.fields[key]).toLowerCase().includes(text)
+                  ) {
+                    matched = true;
+                    break;
+                  }
+                }
+              }
+            }
+            if (matched)
               return json(res, { no: p.no, page: Math.floor(row / size) });
             row++;
           }
@@ -641,17 +773,22 @@ const server = http.createServer(async (req, res) => {
                   : null;
             } finally { await reader.close(); }
           }
-          return json(res, {
-            packets,
-            total: index.count,
-            bytes: index.summary.bytes,
-            page,
-            pageSize,
-            relation: resolved.relation,
-          });
+          return json(
+            res,
+            {
+              packets,
+              total: index.count,
+              bytes: index.summary.bytes,
+              page,
+              pageSize,
+              relation: resolved.relation,
+            },
+            200,
+            req,
+          );
         }
         if (action === "packets" && parts[4])
-          return json(res, await packetDetail(c, Number(parts[4])));
+          return json(res, await packetDetail(c, Number(parts[4])), 200, req);
         if (action === "stream")
           return json(
             res,
@@ -660,16 +797,18 @@ const server = http.createServer(async (req, res) => {
               url.searchParams.get("transport"),
               Number(url.searchParams.get("index")),
             ),
+            200,
+            req,
           );
         if (action === "audio") {
-          const wave = await audioFor(
-            c,
-            Number(url.searchParams.get("stream")),
-          );
+          const streamIndex = Number(url.searchParams.get("stream"));
+          if (!Number.isInteger(streamIndex) || streamIndex < 0)
+            throw new Error("RTP 媒体流参数无效");
+          const wave = await audioFor(c, streamIndex);
           res.writeHead(200, {
             "Content-Type": "audio/wav",
             "Content-Length": wave.length,
-            "Content-Disposition": `inline; filename="rtp-stream-${url.searchParams.get("stream")}.wav"`,
+            "Content-Disposition": `inline; filename="rtp-stream-${streamIndex}.wav"`,
             "Cache-Control": "no-store",
           });
           return res.end(wave);
@@ -678,11 +817,20 @@ const server = http.createServer(async (req, res) => {
           return json(
             res,
             await waveformFor(c, Number(url.searchParams.get("stream"))),
+            200,
+            req,
           );
-        if (action === "export") {
-          const filter = url.searchParams.get("filter") || "";
-          if (filter.length > 4096) throw new Error("过滤表达式过长");
-          const resolved = await resolveFilter(c, filter);
+        if (action === "export" && (method === "GET" || method === "POST")) {
+          const filter =
+            method === "POST"
+              ? String((await readJson(req, 256 * 1024)).filter || "")
+              : url.searchParams.get("filter") || "";
+          const maxFilterLen = method === "POST" ? 128 * 1024 : 4096;
+          if (filter.length > maxFilterLen) throw new Error("过滤表达式过长");
+          const resolved =
+            filter.length <= 4096
+              ? await resolveFilter(c, filter)
+              : { relation: null };
           const path = join(c.dir, `${randomUUID()}.pcapng`);
           try {
             await exportCapture(
@@ -724,8 +872,12 @@ const server = http.createServer(async (req, res) => {
       ".woff2": "font/woff2",
       ".png": "image/png",
     };
+    const isHashedAsset = target.startsWith(join(dist, "assets") + "/");
     res.writeHead(200, {
       "Content-Type": types[extname(target)] || "application/octet-stream",
+      "Cache-Control": isHashedAsset
+        ? "public, max-age=31536000, immutable"
+        : "no-cache",
       "X-Content-Type-Options": "nosniff",
     });
     await pipeline(createReadStream(target), res);

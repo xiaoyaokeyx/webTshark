@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   AudioLines,
@@ -412,15 +412,17 @@ function formatRelativeClock(seconds) {
   return `${minutes}:${String(wholeSeconds).padStart(2, "0")}.${String(milliseconds).padStart(3, "0")}`;
 }
 
+const localClockFormatter = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  fractionalSecondDigits: 3,
+  hour12: false,
+});
+
 function formatLocalClock(epoch) {
   if (!Number.isFinite(Number(epoch))) return "--:--:--.---";
-  return new Intl.DateTimeFormat(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    fractionalSecondDigits: 3,
-    hour12: false,
-  }).format(new Date(Number(epoch) * 1000));
+  return localClockFormatter.format(new Date(Number(epoch) * 1000));
 }
 
 function RtpWaveform({
@@ -474,7 +476,6 @@ function RtpWaveform({
     updateMetrics();
     return undefined;
   }, [zoom, packets.length]);
-  if (!packets.length) return null;
   const width = 1000;
   const height = 210;
   const plotLeft = 26;
@@ -484,36 +485,133 @@ function RtpWaveform({
   const plotWidth = width - plotLeft - plotRight;
   const plotHeight = height - plotTop - plotBottom;
   const mid = plotTop + plotHeight / 2;
-  const maxLevel = Math.max(
-    1,
-    ...packets.map((packet) => Math.max(Math.abs(packet.min), Math.abs(packet.max))),
-  );
-  const pairedMaxLevel = paired ? Math.max(1, ...paired.data.packets.map((packet) => Math.max(Math.abs(packet.min), Math.abs(packet.max)))) : 1;
-  const yFor = (value) => mid - (value / maxLevel) * (plotHeight * 0.44);
   const first = packets[0];
   const last = packets.at(-1);
-  const firstTime = Number(data.startTime ?? first.time) || 0;
+  const firstTime = Number(data?.startTime ?? first?.time) || 0;
   const duration = Math.max(
     0,
-    Number(data.duration) || (Number(last?.time) || 0) - firstTime,
+    Number(data?.duration) || (Number(last?.time) || 0) - firstTime,
   );
   const mediaDuration = playbackDuration || duration;
-  const startEpoch = Number(data.startEpoch ?? first.epoch);
-  const xFor = (packet, index) => {
-    const packetOffset = Number(packet?.offset);
-    const ratio = Number.isFinite(packetOffset) && mediaDuration > 0
-      ? packetOffset / mediaDuration
-      : index / Math.max(1, packets.length - 1);
-    return plotLeft + Math.min(1, Math.max(0, ratio)) * plotWidth;
-  };
+  const startEpoch = Number(data?.startEpoch ?? first?.epoch);
+  const maxLevel = useMemo(() => {
+    let m = 1;
+    for (const packet of packets) {
+      const peak = Math.max(Math.abs(packet.min), Math.abs(packet.max));
+      if (peak > m) m = peak;
+    }
+    return m;
+  }, [packets]);
+  const pairedMaxLevel = useMemo(() => {
+    let m = 1;
+    for (const packet of paired?.data?.packets || []) {
+      const peak = Math.max(Math.abs(packet.min), Math.abs(packet.max));
+      if (peak > m) m = peak;
+    }
+    return m;
+  }, [paired]);
+  const seek = useCallback(
+    (packet) => {
+      if (packet?.no == null) return;
+      const offset = Number(packet.offset);
+      onSeek?.(
+        Number.isFinite(offset)
+          ? Math.max(0, offset)
+          : Math.max(0, (Number(packet.time) || firstTime) - firstTime),
+      );
+    },
+    [firstTime, onSeek],
+  );
+  const locate = useCallback(
+    (packet) => {
+      if (packet?.no == null) return;
+      seek(packet);
+      onLocatePacket?.(packet.no, stream?.filter);
+    },
+    [seek, onLocatePacket, stream?.filter],
+  );
+  const waveformNodes = useMemo(() => {
+    const yFor = (value) => mid - (value / maxLevel) * (plotHeight * 0.44);
+    const xFor = (packet, index) => {
+      const packetOffset = Number(packet?.offset);
+      const ratio =
+        Number.isFinite(packetOffset) && mediaDuration > 0
+          ? packetOffset / mediaDuration
+          : index / Math.max(1, packets.length - 1);
+      return plotLeft + Math.min(1, Math.max(0, ratio)) * plotWidth;
+    };
+    const formatAxisTime = (packet) =>
+      timeMode === "local" && Number.isFinite(Number(packet?.epoch))
+        ? formatLocalClock(packet.epoch)
+        : formatRelativeClock((Number(packet?.time) || 0) - firstTime);
+    return packets.map((packet, index) => {
+      const x = xFor(packet, index);
+      const y1 = yFor(packet.max);
+      const y2 = yFor(packet.min);
+      const lost = packet.lostBefore > 0;
+      return (
+        <g key={`${packet.no}-${packet.seq}-${index}`}>
+          {lost && (
+            <rect
+              x={Math.max(plotLeft, x - 1.5)}
+              y={plotTop}
+              width="3"
+              height={plotHeight}
+              className="rtp-waveform-loss"
+              aria-label={`丢失 ${packet.lostBefore} 个 RTP 序号`}
+            />
+          )}
+          <line
+            x1={x}
+            x2={x}
+            y1={Math.min(y1, y2)}
+            y2={Math.max(y1, y2)}
+            className={`rtp-waveform-node ${lost ? "has-gap" : ""}`}
+            onClick={() => seek(packet)}
+            onDoubleClick={() => locate(packet)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                locate(packet);
+              }
+            }}
+            role="button"
+            tabIndex={0}
+            aria-label={`RTP 包 ${packet.no}，序号 ${packet.seq}，${formatAxisTime(packet)}；双击定位`}
+          />
+        </g>
+      );
+    });
+  }, [packets, maxLevel, mediaDuration, timeMode, firstTime, seek, locate]);
+  const pairedNodes = useMemo(() => {
+    if (!paired) return null;
+    const pairOffset = Number(paired.data.startTime) - firstTime;
+    const denom = Math.max(0.001, mediaDuration);
+    return (paired.data.packets || []).map((packet, index) => {
+      const ratio =
+        (Number(packet.offset ?? packet.time - paired.data.startTime) +
+          pairOffset) /
+        denom;
+      const x = 26 + Math.max(0, Math.min(1, ratio)) * 962;
+      return (
+        <line
+          key={`${packet.no}-${index}`}
+          x1={x}
+          x2={x}
+          y1={50 - (packet.max / pairedMaxLevel) * 42}
+          y2={50 - (packet.min / pairedMaxLevel) * 42}
+          stroke="#8f65d4"
+          strokeWidth="1.2"
+          onDoubleClick={() => onLocatePacket?.(packet.no, paired.stream.filter)}
+        />
+      );
+    });
+  }, [paired, firstTime, mediaDuration, pairedMaxLevel, onLocatePacket]);
+  if (!packets.length) return null;
   const playheadRatio = mediaDuration
     ? Math.min(1, Math.max(0, playbackTime / mediaDuration))
     : 0;
   const playheadX = plotLeft + playheadRatio * plotWidth;
-  const formatAxisTime = (packet) =>
-    timeMode === "local" && Number.isFinite(Number(packet?.epoch))
-      ? formatLocalClock(packet.epoch)
-      : formatRelativeClock((Number(packet?.time) || 0) - firstTime);
   const formatPlaybackTime = () =>
     timeMode === "local" && Number.isFinite(startEpoch)
       ? formatLocalClock(startEpoch + playbackTime)
@@ -561,20 +659,6 @@ function RtpWaveform({
     }
     return visibleTicks;
   }, []);
-  function seek(packet) {
-    if (packet?.no == null) return;
-    const offset = Number(packet.offset);
-    onSeek?.(
-      Number.isFinite(offset)
-        ? Math.max(0, offset)
-        : Math.max(0, (Number(packet.time) || firstTime) - firstTime),
-    );
-  }
-  function locate(packet) {
-    if (packet?.no == null) return;
-    seek(packet);
-    onLocatePacket?.(packet.no, stream?.filter);
-  }
   function handleWaveformScroll(event) {
     const node = event.currentTarget;
     if (axisScrollRef.current && axisScrollRef.current.scrollLeft !== node.scrollLeft)
@@ -708,44 +792,7 @@ function RtpWaveform({
                 />
               </g>
             ))}
-            {packets.map((packet, index) => {
-              const x = xFor(packet, index);
-              const y1 = yFor(packet.max);
-              const y2 = yFor(packet.min);
-              const lost = packet.lostBefore > 0;
-              return (
-                <g key={`${packet.no}-${packet.seq}-${index}`}>
-                  {lost && (
-                    <rect
-                      x={Math.max(plotLeft, x - 1.5)}
-                      y={plotTop}
-                      width="3"
-                      height={plotHeight}
-                      className="rtp-waveform-loss"
-                      aria-label={`丢失 ${packet.lostBefore} 个 RTP 序号`}
-                    />
-                  )}
-                  <line
-                    x1={x}
-                    x2={x}
-                    y1={Math.min(y1, y2)}
-                    y2={Math.max(y1, y2)}
-                    className={`rtp-waveform-node ${lost ? "has-gap" : ""}`}
-                    onClick={() => seek(packet)}
-                    onDoubleClick={() => locate(packet)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        locate(packet);
-                      }
-                    }}
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`RTP 包 ${packet.no}，序号 ${packet.seq}，${formatAxisTime(packet)}；双击定位`}
-                  />
-                </g>
-              );
-            })}
+            {waveformNodes}
             <line
               x1={playheadX}
               x2={playheadX}
@@ -773,12 +820,7 @@ function RtpWaveform({
           }}>
             <svg viewBox="0 0 1000 100" style={{ width: `${zoom * 100}%`, minWidth: `${zoom * 100}%` }} role="img" aria-label="反向 RTP 音频波形">
               <line x1="26" x2="988" y1="50" y2="50" stroke="#d9c9ed" />
-              {(paired.data.packets || []).map((packet, index) => {
-                const pairOffset = Number(paired.data.startTime) - firstTime;
-                const ratio = (Number(packet.offset ?? (packet.time - paired.data.startTime)) + pairOffset) / Math.max(.001, mediaDuration);
-                const x = 26 + Math.max(0, Math.min(1, ratio)) * 962;
-                return <line key={`${packet.no}-${index}`} x1={x} x2={x} y1={50 - packet.max / pairedMaxLevel * 42} y2={50 - packet.min / pairedMaxLevel * 42} stroke="#8f65d4" strokeWidth="1.2" onDoubleClick={() => onLocatePacket?.(packet.no, paired.stream.filter)} />;
-              })}
+              {pairedNodes}
               <line x1={playheadX} x2={playheadX} y1="3" y2="97" stroke="#3670ef" strokeWidth="1.5" />
             </svg>
           </div>
@@ -930,6 +972,7 @@ export default function RtpPanel({
 }) {
   const audioRef = useRef(null);
   const pairedAudioRef = useRef(null);
+  const mediaAbortRef = useRef(null);
   const [audio, setAudio] = useState(null),
     [waveform, setWaveform] = useState(null),
     [paired, setPaired] = useState(null),
@@ -941,6 +984,8 @@ export default function RtpPanel({
     [playbackDuration, setPlaybackDuration] = useState(0),
     [timeMode, setTimeMode] = useState("relative");
   useEffect(() => {
+    mediaAbortRef.current?.abort();
+    mediaAbortRef.current = null;
     setAudio(null);
     setWaveform(null);
     setPaired(null);
@@ -950,6 +995,10 @@ export default function RtpPanel({
     setPlaybackTime(0);
     setPlaybackDuration(0);
     setTimeMode("relative");
+    return () => {
+      mediaAbortRef.current?.abort();
+      mediaAbortRef.current = null;
+    };
   }, [capture.id, capture.revision]);
   useEffect(
     () => () => {
@@ -959,6 +1008,34 @@ export default function RtpPanel({
   );
   useEffect(() => () => { if (paired?.audio.url) URL.revokeObjectURL(paired.audio.url); }, [paired]);
   const streams = capture.summary?.media || [];
+  const reverseStreamIndexes = useMemo(
+    () =>
+      streams.map((stream, index) => {
+        if (!stream.codecs.every((codec) => ["PCMA", "PCMU"].includes(codec)))
+          return null;
+        let best = null,
+          bestDiff = Infinity;
+        for (let i = 0; i < streams.length; i++) {
+          if (i === index) continue;
+          const candidate = streams[i];
+          if (
+            candidate.source === stream.destination &&
+            candidate.destination === stream.source &&
+            candidate.start <= stream.end + 2 &&
+            candidate.end >= stream.start - 2 &&
+            candidate.codecs.every((codec) => ["PCMA", "PCMU"].includes(codec))
+          ) {
+            const diff = Math.abs(candidate.start - stream.start);
+            if (diff < bestDiff) {
+              bestDiff = diff;
+              best = i;
+            }
+          }
+        }
+        return best;
+      }),
+    [streams],
+  );
   const selectedCall = sipCalls?.find((call) => call.id === selectedCallId);
   const directCallStreams = selectedCall ? streams.map((stream, index) => ({ stream, index }))
     .filter(({ stream }) => selectedCall.media.some(({ address, port }) =>
@@ -983,6 +1060,8 @@ export default function RtpPanel({
     finally { setCallsLoading(false); }
   }
   const closeMedia = useCallback(() => {
+    mediaAbortRef.current?.abort();
+    mediaAbortRef.current = null;
     setAudio(null);
     setWaveform(null);
     setPaired(null);
@@ -995,11 +1074,15 @@ export default function RtpPanel({
       closeMedia();
       return;
     }
+    mediaAbortRef.current?.abort();
+    const controller = new AbortController();
+    mediaAbortRef.current = controller;
     setMediaLoading(index);
+    let pairUrl = null;
     try {
       const [waveformRes, audioRes] = await Promise.all([
-        fetch(`/api/captures/${capture.id}/waveform?stream=${index}`),
-        fetch(`/api/captures/${capture.id}/audio?stream=${index}`),
+        fetch(`/api/captures/${capture.id}/waveform?stream=${index}`, { signal: controller.signal }),
+        fetch(`/api/captures/${capture.id}/audio?stream=${index}`, { signal: controller.signal }),
       ]);
       const waveformData = await waveformRes.json();
       if (!waveformRes.ok)
@@ -1009,16 +1092,23 @@ export default function RtpPanel({
         throw new Error(data.error || "音频解码失败");
       }
       const blob = await audioRes.blob();
+      if (controller.signal.aborted) return;
       let pair = null;
       if (pairedIndex != null) {
         const [pairWaveRes, pairAudioRes] = await Promise.all([
-          fetch(`/api/captures/${capture.id}/waveform?stream=${pairedIndex}`),
-          fetch(`/api/captures/${capture.id}/audio?stream=${pairedIndex}`),
+          fetch(`/api/captures/${capture.id}/waveform?stream=${pairedIndex}`, { signal: controller.signal }),
+          fetch(`/api/captures/${capture.id}/audio?stream=${pairedIndex}`, { signal: controller.signal }),
         ]);
         if (!pairWaveRes.ok || !pairAudioRes.ok) throw new Error("反向媒体流无法解码");
         const pairData = await pairWaveRes.json();
         const pairBlob = await pairAudioRes.blob();
-        pair = { index: pairedIndex, data: pairData, stream: streams[pairedIndex], audio: { url: URL.createObjectURL(pairBlob), blob: pairBlob } };
+        if (controller.signal.aborted) return;
+        pairUrl = URL.createObjectURL(pairBlob);
+        pair = { index: pairedIndex, data: pairData, stream: streams[pairedIndex], audio: { url: pairUrl, blob: pairBlob } };
+      }
+      if (controller.signal.aborted) {
+        if (pairUrl) URL.revokeObjectURL(pairUrl);
+        return;
       }
       setAudio({ index, blob, url: URL.createObjectURL(blob), name: `rtp-${streams[index].ssrc}.wav` });
       setWaveform(waveformData);
@@ -1026,9 +1116,13 @@ export default function RtpPanel({
       setPlaybackTime(0);
       setPlaybackDuration(0);
     } catch (e) {
-      onError(e.message);
+      if (pairUrl) URL.revokeObjectURL(pairUrl);
+      if (e.name !== "AbortError" && !controller.signal.aborted) onError(e.message);
     } finally {
-      setMediaLoading(null);
+      if (mediaAbortRef.current === controller) {
+        mediaAbortRef.current = null;
+        setMediaLoading(null);
+      }
     }
   }
   function syncPlayback(event) {
@@ -1063,14 +1157,6 @@ export default function RtpPanel({
     setPlaybackTime(0);
     syncPairedAudio(audioRef.current);
     audioRef.current.play().catch(() => {});
-  }
-  function reverseStreamIndex(stream, index) {
-    const matches = streams.map((candidate, i) => ({ candidate, i }))
-      .filter(({ candidate, i }) => i !== index && candidate.source === stream.destination && candidate.destination === stream.source
-        && candidate.start <= stream.end + 2 && candidate.end >= stream.start - 2
-        && candidate.codecs.every((codec) => ["PCMA", "PCMU"].includes(codec)));
-    matches.sort((a, b) => Math.abs(a.candidate.start - stream.start) - Math.abs(b.candidate.start - stream.start));
-    return matches[0]?.i ?? null;
   }
   return (
     <section className="analysis-content">
@@ -1208,10 +1294,10 @@ export default function RtpPanel({
                               ? "收起试听"
                               : "试听"}
                         </button>
-                        {reverseStreamIndex(s, i) != null && s.codecs.every((codec) => ["PCMA", "PCMU"].includes(codec)) && <button
+                        {reverseStreamIndexes[i] != null && <button
                           className="text-button"
                           disabled={mediaLoading !== null}
-                          onClick={() => openMedia(i, reverseStreamIndex(s, i))}
+                          onClick={() => openMedia(i, reverseStreamIndexes[i])}
                           title="同步播放当前媒体与反向媒体"
                         >双向播放</button>}
                       </div>

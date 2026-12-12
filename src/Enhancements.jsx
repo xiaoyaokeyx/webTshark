@@ -9,6 +9,8 @@ export function FeaturePanel({
   captures,
   capture,
   filter,
+  selectedNo = 0,
+  pageSize = 100,
   onClose,
   onOpen,
   onLocate,
@@ -52,34 +54,56 @@ export function FeaturePanel({
     }
   }
   useEffect(() => {
-    if (kind === "diagnose" && capture)
-      run(async () =>
-        setData(
-          await api(
-            capturePath(
-              capture.id,
-              `/diagnostics?filter=${encodeURIComponent(filter)}`,
-            ),
-          ),
+    if (kind === "diagnose" && capture) {
+      const controller = new AbortController();
+      setError("");
+      setBusy(true);
+      api(
+        capturePath(
+          capture.id,
+          `/diagnostics?filter=${encodeURIComponent(filter)}`,
         ),
+        { signal: controller.signal },
+      )
+        .then((result) => {
+          if (!controller.signal.aborted) setData(result);
+        })
+        .catch((e) => {
+          if (!controller.signal.aborted) setError(e.message);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setBusy(false);
+        });
+      return () => controller.abort();
+    }
+    if (kind !== "tasks" || !backendReady) return undefined;
+    let stopped = false,
+      timer;
+    const scheduleNext = (list) => {
+      if (stopped) return;
+      const hasActive = list.some((item) =>
+        ["queued", "paused", "indexing", "uploading"].includes(item.status),
       );
-    if (kind !== "tasks" || !backendReady) return;
-    let stopped = false;
+      timer = setTimeout(update, hasActive ? 1000 : 5000);
+    };
     const update = () =>
       api("/tasks")
         .then((d) => {
-          if (!stopped) setTasks(d.tasks);
+          if (stopped) return;
+          setTasks(d.tasks);
+          scheduleNext(d.tasks);
         })
         .catch((e) => {
-          if (!stopped) setError(e.message);
+          if (stopped) return;
+          setError(e.message);
+          timer = setTimeout(update, 5000);
         });
     update();
-    const timer = setInterval(update, 1000);
     return () => {
       stopped = true;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
-  }, [kind, capture?.id]);
+  }, [kind, capture?.id, filter, backendReady]);
   const set = (key, value) => setForm((f) => ({ ...f, [key]: value }));
   const ready = captures.filter((c) => c.status === "ready");
   const titles = {
@@ -408,9 +432,19 @@ export function FeaturePanel({
                         if (!frames.length)
                           throw new Error("没有带包号的诊断证据");
                         const res = await fetch(
-                          `/api/captures/${capture.id}/export?filter=${encodeURIComponent(`frame.number in {${frames.join(" ")}}`)}`,
+                          `/api/captures/${capture.id}/export`,
+                          {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              filter: `frame.number in {${frames.join(", ")}}`,
+                            }),
+                          },
                         );
-                        if (!res.ok) throw new Error("导出失败");
+                        if (!res.ok) {
+                          const err = await res.json().catch(() => ({}));
+                          throw new Error(err.error || "导出失败");
+                        }
                         downloadBlob(
                           await res.blob(),
                           "diagnostic-evidence.pcapng",
@@ -670,11 +704,11 @@ export function FeaturePanel({
                 run(async () => {
                   const params = new URLSearchParams({
                     mode: jumpMode,
-                    no: jumpMode === "number" ? target : "0",
+                    no: jumpMode === "number" ? target : String(selectedNo || 0),
                     time: target,
                     text: target,
                     filter,
-                    size: "100",
+                    size: String(pageSize || 100),
                   });
                   const result = await api(
                     capturePath(capture.id, `/locate?${params}`),
