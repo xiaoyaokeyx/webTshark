@@ -307,8 +307,27 @@ body {
   color: #5d7291;
 }
 
+/* Prevent protocol pill text (like HTTP/JSON) from overflowing in statistics and fit RTP table cleanly */
+.distribution-row .protocol {
+  width: auto;
+  min-width: 78px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+.analysis-table.rtp-table th,
+.analysis-table.rtp-table td {
+  padding: 10px 10px;
+}
+.analysis-table.rtp-table .media-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 /* Dark theme for low-light / terminal-adjacent analysis */
+html[data-theme="dark"],
 .app[data-theme="dark"] {
+  color-scheme: dark;
   --background: #0d1522;
   --surface: #131e30;
   --surface-card: #131e30;
@@ -316,7 +335,7 @@ body {
   --border: #253650;
   --border-crisp: #253650;
   --text: #dce7f7;
-  --muted: #8ea4c4;
+  --muted: #93a9c9;
   --light-muted: #6c83a6;
   --blue-light: #1e3358;
   background: #0d1522;
@@ -344,6 +363,8 @@ body {
   background: #1b2b44;
   color: #ffffff;
 }
+
+/* Cards, panels, modals, popovers, and menus */
 .app[data-theme="dark"] .filter-input,
 .app[data-theme="dark"] .packet-panel,
 .app[data-theme="dark"] .protocol-panel,
@@ -351,14 +372,47 @@ body {
 .app[data-theme="dark"] .analysis-card,
 .app[data-theme="dark"] .capture-card,
 .app[data-theme="dark"] .modal,
+.app[data-theme="dark"] .modal-heading,
+.app[data-theme="dark"] .modal-body,
+.app[data-theme="dark"] .modal-actions,
 .app[data-theme="dark"] .packet-menu-popup,
 .app[data-theme="dark"] .context-menu,
 .app[data-theme="dark"] .context-submenu,
-.app[data-theme="dark"] .field-suggestions {
+.app[data-theme="dark"] .saved-popover,
+.app[data-theme="dark"] .field-suggestions,
+.app[data-theme="dark"] .rtp-intro,
+.app[data-theme="dark"] .rtp-waveform-card,
+.app[data-theme="dark"] .multi-call-builder,
+.app[data-theme="dark"] .task-item,
+.app[data-theme="dark"] .setting-row,
+.app[data-theme="dark"] .flow-identity {
   background: #131e30;
   border-color: #263854;
   color: #dce7f7;
 }
+.app[data-theme="dark"] .modal-heading,
+.app[data-theme="dark"] .modal-actions {
+  background: #162338;
+}
+.app[data-theme="dark"] .modal-heading h2,
+.app[data-theme="dark"] .page-heading h1,
+.app[data-theme="dark"] .analysis-card h2,
+.app[data-theme="dark"] .rtp-intro h2,
+.app[data-theme="dark"] .section-heading h2 {
+  color: #eef4ff;
+}
+.app[data-theme="dark"] .modal-heading p,
+.app[data-theme="dark"] .page-heading p,
+.app[data-theme="dark"] .rtp-intro p,
+.app[data-theme="dark"] .form-helper,
+.app[data-theme="dark"] .field-label {
+  color: #93a9c9;
+}
+
+/* Inputs, selects, textareas, segmented controls */
+.app[data-theme="dark"] input,
+.app[data-theme="dark"] select,
+.app[data-theme="dark"] textarea,
 .app[data-theme="dark"] .filter-input input,
 .app[data-theme="dark"] .form-input,
 .app[data-theme="dark"] .form-select,
@@ -367,13 +421,96 @@ body {
   color: #e6effc;
   border-color: #2b3f5e;
 }
+.app[data-theme="dark"] .segmented {
+  background: #0f1827;
+  border-color: #2b3f5e;
+}
+.app[data-theme="dark"] .segmented button {
+  color: #93a9c9;
+}
+.app[data-theme="dark"] .segmented button.active {
+  background: #223a63;
+  color: #ffffff;
+}
 .app[data-theme="dark"] .filter-input kbd,
 .app[data-theme="dark"] .keyboard-shortcuts kbd {
   background: #1c2c44;
   border-color: #314768;
   color: #c1d4ef;
 }
+
+/* Badges, pills, notices, progress tracks */
+.app[data-theme="dark"] .count-badge,
+.app[data-theme="dark"] .preview-badge {
+  background: #1d2e4a;
+  color: #9fc0ff;
+  border-color: #2c4369;
+}
+.app[data-theme="dark"] .protocol {
+  background: #1e2d44;
+  color: #c7d9f2;
+  border-color: #2f4466;
+}
+.app[data-theme="dark"] .protocol-tcp {
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+}
+.app[data-theme="dark"] .protocol-udp {
+  background: rgba(14, 165, 233, 0.18);
+  color: #7dd3fc;
+}
+.app[data-theme="dark"] .protocol-http,
+.app[data-theme="dark"] .protocol-httpjson {
+  background: rgba(34, 197, 94, 0.18);
+  color: #86efac;
+}
+.app[data-theme="dark"] .protocol-dns {
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+}
+.app[data-theme="dark"] .protocol-arp {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+}
+.app[data-theme="dark"] .protocol-rtp {
+  background: rgba(20, 184, 166, 0.2);
+  color: #5eead4;
+}
+.app[data-theme="dark"] .protocol-sip {
+  background: rgba(168, 85, 247, 0.2);
+  color: #d8b4fe;
+}
+.app[data-theme="dark"] .protocol-unmapped {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+.app[data-theme="dark"] .distribution-track {
+  background: #1c2b42;
+}
+.app[data-theme="dark"] .notice {
+  background: #172740;
+  border-color: #294166;
+  color: #bfd3f0;
+}
+.app[data-theme="dark"] .notice p {
+  color: #bfd3f0;
+}
+.app[data-theme="dark"] .expert-summary {
+  background: rgba(217, 119, 6, 0.14);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: #fcd34d;
+}
+.app[data-theme="dark"] .expert-summary p {
+  color: #fde68a;
+}
+.app[data-theme="dark"] .expert-badge {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+}
+
+/* Tables & toolbars */
 .app[data-theme="dark"] .packet-table thead th,
+.app[data-theme="dark"] .analysis-table th,
 .app[data-theme="dark"] .panel-toolbar,
 .app[data-theme="dark"] .table-footer,
 .app[data-theme="dark"] .hex-footer {
@@ -381,10 +518,20 @@ body {
   border-color: #263854;
   color: #b5c8e3;
 }
-.app[data-theme="dark"] .packet-table {
+.app[data-theme="dark"] .packet-table,
+.app[data-theme="dark"] .analysis-table {
   color: #c7d6ec;
 }
-.app[data-theme="dark"] .packet-row:hover {
+.app[data-theme="dark"] .analysis-table td,
+.app[data-theme="dark"] .top-list li,
+.app[data-theme="dark"] .expert-event,
+.app[data-theme="dark"] .file-info-list > div,
+.app[data-theme="dark"] .column-config-row,
+.app[data-theme="dark"] .compare-row {
+  border-color: #22324a;
+}
+.app[data-theme="dark"] .packet-row:hover,
+.app[data-theme="dark"] .analysis-table tbody tr:hover {
   background: #1b2c46;
 }
 .app[data-theme="dark"] .colored-rows .tcp-row {
@@ -404,15 +551,22 @@ body {
   background: #1e3b6e !important;
   color: #ffffff;
 }
+
+/* Buttons, presets, and menus */
 .app[data-theme="dark"] .packet-menu-trigger,
 .app[data-theme="dark"] .packet-toolbar-control,
 .app[data-theme="dark"] .packet-color-toggle,
 .app[data-theme="dark"] .page-size-control select,
-.app[data-theme="dark"] .button.secondary {
+.app[data-theme="dark"] .button.secondary,
+.app[data-theme="dark"] .preset,
+.app[data-theme="dark"] .batch-extra summary,
+.app[data-theme="dark"] .filter-save-actions .icon-button,
+.app[data-theme="dark"] .packet-batch-tools button {
   background: #18263b;
   border-color: #2c405e;
   color: #c8d8ee;
 }
+.app[data-theme="dark"] .preset.selected,
 .app[data-theme="dark"] .packet-menu-trigger:hover,
 .app[data-theme="dark"] .packet-toolbar-control:hover:not(:disabled),
 .app[data-theme="dark"] .packet-toolbar-control.is-active,
@@ -428,7 +582,8 @@ body {
 }
 .app[data-theme="dark"] .tree-row:hover,
 .app[data-theme="dark"] .packet-menu-popup button:hover:not(:disabled),
-.app[data-theme="dark"] .context-menu button:hover:not(:disabled) {
+.app[data-theme="dark"] .context-menu button:hover:not(:disabled),
+.app[data-theme="dark"] .context-submenu-item:hover:not(:disabled) {
   background: #1c2d48;
   color: #e6effc;
 }
@@ -441,6 +596,50 @@ body {
   background: #274a87;
   color: #ffffff;
 }
+.app[data-theme="dark"] .tool-divider,
+.app[data-theme="dark"] .context-divider,
+.app[data-theme="dark"] .filter-examples-bar {
+  border-color: #263854;
+  background-color: transparent;
+}
+.app[data-theme="dark"] .tool-divider,
+.app[data-theme="dark"] .context-divider {
+  background: #263854;
+}
+
+/* SIP Flow dark mode */
+.app[data-theme="dark"] .voip-workspace,
+.app[data-theme="dark"] .voip-header,
+.app[data-theme="dark"] .voip-controls,
+.app[data-theme="dark"] .voip-session-list,
+.app[data-theme="dark"] .voip-chart,
+.app[data-theme="dark"] .voip-inline-detail,
+.app[data-theme="dark"] .voip-empty {
+  background: #131e30;
+  border-color: #263854;
+  color: #dce7f7;
+}
+.app[data-theme="dark"] .voip-table th,
+.app[data-theme="dark"] .voip-lane-header,
+.app[data-theme="dark"] .voip-chart-title,
+.app[data-theme="dark"] .voip-chart-footer,
+.app[data-theme="dark"] .voip-inline-detail-header {
+  background: #172438;
+  border-color: #263854;
+  color: #c7d6ec;
+}
+.app[data-theme="dark"] .voip-table td,
+.app[data-theme="dark"] .voip-message-row {
+  border-color: #22324a;
+  color: #dce7f7;
+}
+.app[data-theme="dark"] .voip-inline-raw-sip {
+  background: #0f1827;
+  color: #cfe0f7;
+  border-color: #263854;
+}
+
+/* Onboarding & timeline charts */
 .app[data-theme="dark"] .onboarding-strip {
   background: linear-gradient(90deg, #142238 0%, #172740 100%);
   border-color: #294166;

@@ -913,6 +913,9 @@ export default function App() {
   const displayPacketTime = (packet, format = timeFormat) =>
     formatPacketTime(packet, format, timeReference?.captureId === capture?.id ? timeReference : null);
   useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+  useEffect(() => {
     try {
       localStorage.setItem("webshark-columns", JSON.stringify(columnState));
       localStorage.setItem("webshark-time-format", timeFormat);
