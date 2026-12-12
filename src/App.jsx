@@ -28,6 +28,7 @@ import {
   Layers3,
   ListFilter,
   LoaderCircle,
+  Moon,
   Network,
   PanelLeftClose,
   PhoneCall,
@@ -37,6 +38,7 @@ import {
   ShieldCheck,
   Sparkles,
   Star,
+  Sun,
   Trash2,
   TriangleAlert,
   Upload,
@@ -860,6 +862,9 @@ export default function App() {
     [pendingDelete, setPendingDelete] = useState(null),
     [showOnboarding, setShowOnboarding] = useState(
       () => !readStorage("webshark-onboarded", false),
+    ),
+    [theme, setTheme] = useState(() =>
+      readStorage("webshark-theme", "light") === "dark" ? "dark" : "light",
     ),
     [globalDragOver, setGlobalDragOver] = useState(false);
   const dragDepth = useRef(0);
@@ -1987,6 +1992,7 @@ export default function App() {
   return (
     <div
       className={`app ${compact ? "compact" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}
+      data-theme={theme}
       onDragEnter={(e) => {
         if (!e.dataTransfer?.types?.includes("Files")) return;
         e.preventDefault();
@@ -2633,12 +2639,6 @@ export default function App() {
                       <Layers3 size={16} />
                       <h2>数据包列表</h2>
                       <span className="count-badge">{total}</span>
-                      <small
-                        className="packet-context-hint"
-                        title="在数据包行上右键，可直接设置过滤器、追踪流、解码或标记"
-                      >
-                        右键数据包行：过滤 · 追踪 · 解码
-                      </small>
                       {loading && (
                         <span className="filtered-label">筛选中…</span>
                       )}
@@ -3449,6 +3449,17 @@ export default function App() {
                     跳转 / 搜索
                   </button>
                 </PacketMenu>
+                <IconButton
+                  icon={theme === "dark" ? Sun : Moon}
+                  label={theme === "dark" ? "切换浅色主题" : "切换深色主题"}
+                  onClick={() => {
+                    const next = theme === "dark" ? "light" : "dark";
+                    setTheme(next);
+                    try {
+                      localStorage.setItem("webshark-theme", JSON.stringify(next));
+                    } catch {}
+                  }}
+                />
                 <IconButton icon={BookOpen} label="打开帮助与快捷键" className="docs-link" onClick={() => setModal("help")} />
               </div>
             </div>

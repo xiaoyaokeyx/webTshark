@@ -479,9 +479,23 @@ export default function PacketInspector({
     [search, setSearch] = useState(""),
     [searchOpen, setSearchOpen] = useState(false),
     [mode, setMode] = useState("hex"),
-    [active, setActive] = useState(null);
+    [active, setActive] = useState(null),
+    [hasNote, setHasNote] = useState(false);
   const narrow = useNarrowPanes();
-  useEffect(() => setActive(null), [packet?.no, detail]);
+  useEffect(() => {
+    setActive(null);
+    if (!captureId || !packet?.no) {
+      setHasNote(false);
+      return;
+    }
+    try {
+      setHasNote(
+        Boolean(localStorage.getItem(`webshark-note-${captureId}-${packet.no}`)),
+      );
+    } catch {
+      setHasNote(false);
+    }
+  }, [captureId, packet?.no, detail]);
   const bytes = detail?.bytes || [];
   const matchedNodes = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -542,6 +556,7 @@ export default function PacketInspector({
               onClick={() => setTab("notes")}
             >
               数据包备注
+              {hasNote && <span className="note-dot" aria-label="已有备注" />}
             </button>
           </div>
           <div className="panel-tools">
@@ -592,6 +607,7 @@ export default function PacketInspector({
             key={`${captureId}-${packet.no}`}
             captureId={captureId}
             no={packet.no}
+            onSaved={(saved) => setHasNote(Boolean(saved))}
           />
         ) : loading ? (
           <div className="details-empty">正在解码协议字段…</div>
@@ -697,7 +713,13 @@ export default function PacketInspector({
                       {to < row.len &&
                         formatHexSlice(bytes, row.start, to, row.len)}
                     </span>
-                    <span className="hex-ascii">{row.ascii}</span>
+                    <span className="hex-ascii">
+                      {from > 0 && row.ascii.slice(0, from)}
+                      <span className="byte-highlight">
+                        {row.ascii.slice(from, to)}
+                      </span>
+                      {to < row.len && row.ascii.slice(to)}
+                    </span>
                   </div>
                 );
               })}
@@ -724,7 +746,7 @@ export default function PacketInspector({
     </ResizableSplit>
   );
 }
-function PacketNote({ captureId, no }) {
+function PacketNote({ captureId, no, onSaved }) {
   const key = `webshark-note-${captureId}-${no}`;
   const [note, setNote] = useState(() => {
       try {
@@ -752,7 +774,9 @@ function PacketNote({ captureId, no }) {
           className="button secondary"
           onClick={() => {
             try {
-              localStorage.setItem(key, note);
+              if (note) localStorage.setItem(key, note);
+              else localStorage.removeItem(key);
+              onSaved?.(note);
               setStatus("已保存");
             } catch {
               setStatus("浏览器存储不可用");
