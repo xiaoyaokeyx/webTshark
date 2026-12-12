@@ -118,7 +118,8 @@ const AUTO_DETAIL_MAX_BYTES = 32 * 1024 * 1024;
 const isMacPlatform =
   typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
-const filterShortcutLabel = isMacPlatform ? "⌘ K" : "Ctrl K";
+const filterShortcutLabel = isMacPlatform ? "⌘K" : "Ctrl + K";
+const settingsShortcutLabel = isMacPlatform ? "⌘," : "Ctrl + ,";
 function canAutoLoadDetail(capture) {
   if (capture?.demo) return true;
   const size = Number(capture?.size);
@@ -4312,13 +4313,16 @@ export default function App() {
             </div>
             <div className="keyboard-shortcuts">
               <span>
-                聚焦过滤器<kbd>⌘ / Ctrl K</kbd>
+                聚焦过滤器<kbd>{filterShortcutLabel}</kbd>
               </span>
               <span>
-                右键菜单<kbd>Shift F10</kbd>
+                打开设置<kbd>{settingsShortcutLabel}</kbd>
               </span>
               <span>
-                切换数据包<kbd>↑ ↓</kbd>
+                右键菜单<kbd>Shift + F10</kbd>
+              </span>
+              <span>
+                切换数据包<kbd>↑ / ↓</kbd>
               </span>
               <span>
                 关闭弹窗<kbd>Esc</kbd>
