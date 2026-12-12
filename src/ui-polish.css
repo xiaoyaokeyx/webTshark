@@ -308,11 +308,12 @@ body {
 }
 
 /* Prevent protocol pill text (like HTTP/JSON) from overflowing in statistics and fit RTP table cleanly */
-.distribution-row .protocol {
+.protocol-stat-row .protocol {
   width: auto;
   min-width: 78px;
-  padding: 1px 7px;
+  padding: 1px 8px;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .analysis-table.rtp-table th,
 .analysis-table.rtp-table td {
@@ -375,10 +376,10 @@ html[data-theme="dark"],
 .app[data-theme="dark"] .modal-heading,
 .app[data-theme="dark"] .modal-body,
 .app[data-theme="dark"] .modal-actions,
-.app[data-theme="dark"] .packet-menu-popup,
-.app[data-theme="dark"] .context-menu,
-.app[data-theme="dark"] .context-submenu,
-.app[data-theme="dark"] .saved-popover,
+html[data-theme="dark"] .packet-menu-popup,
+html[data-theme="dark"] .context-menu,
+html[data-theme="dark"] .context-submenu,
+html[data-theme="dark"] .saved-popover,
 .app[data-theme="dark"] .field-suggestions,
 .app[data-theme="dark"] .rtp-intro,
 .app[data-theme="dark"] .rtp-waveform-card,
@@ -484,7 +485,8 @@ html[data-theme="dark"],
   background: rgba(245, 158, 11, 0.2);
   color: #fcd34d;
 }
-.app[data-theme="dark"] .distribution-track {
+.app[data-theme="dark"] .distribution-track,
+html[data-theme="dark"] .stat-progress {
   background: #1c2b42;
 }
 .app[data-theme="dark"] .notice {
@@ -558,15 +560,15 @@ html[data-theme="dark"],
 .app[data-theme="dark"] .packet-color-toggle,
 .app[data-theme="dark"] .page-size-control select,
 .app[data-theme="dark"] .button.secondary,
-.app[data-theme="dark"] .preset,
-.app[data-theme="dark"] .batch-extra summary,
-.app[data-theme="dark"] .filter-save-actions .icon-button,
-.app[data-theme="dark"] .packet-batch-tools button {
+html[data-theme="dark"] .preset,
+html[data-theme="dark"] .batch-extra summary,
+html[data-theme="dark"] .filter-save-actions .icon-button,
+html[data-theme="dark"] .packet-batch-tools button {
   background: #18263b;
   border-color: #2c405e;
   color: #c8d8ee;
 }
-.app[data-theme="dark"] .preset.selected,
+html[data-theme="dark"] .preset.selected,
 .app[data-theme="dark"] .packet-menu-trigger:hover,
 .app[data-theme="dark"] .packet-toolbar-control:hover:not(:disabled),
 .app[data-theme="dark"] .packet-toolbar-control.is-active,
@@ -581,29 +583,29 @@ html[data-theme="dark"],
   color: #c5d5ec;
 }
 .app[data-theme="dark"] .tree-row:hover,
-.app[data-theme="dark"] .packet-menu-popup button:hover:not(:disabled),
-.app[data-theme="dark"] .context-menu button:hover:not(:disabled),
-.app[data-theme="dark"] .context-submenu-item:hover:not(:disabled) {
+html[data-theme="dark"] .packet-menu-popup button:hover:not(:disabled),
+html[data-theme="dark"] .context-menu button:hover:not(:disabled),
+html[data-theme="dark"] .context-submenu-item:hover:not(:disabled) {
   background: #1c2d48;
   color: #e6effc;
 }
 .app[data-theme="dark"] .tree-row.field-selected,
 .app[data-theme="dark"] .tree-row.field-selected:hover {
-  background: #1e3b6e;
-  color: #ffffff;
+  background: #1e3b6e !important;
+  color: #ffffff !important;
 }
 .app[data-theme="dark"] .byte-highlight {
   background: #274a87;
   color: #ffffff;
 }
-.app[data-theme="dark"] .tool-divider,
-.app[data-theme="dark"] .context-divider,
-.app[data-theme="dark"] .filter-examples-bar {
+html[data-theme="dark"] .tool-divider,
+html[data-theme="dark"] .context-divider,
+html[data-theme="dark"] .filter-examples-bar {
   border-color: #263854;
   background-color: transparent;
 }
-.app[data-theme="dark"] .tool-divider,
-.app[data-theme="dark"] .context-divider {
+html[data-theme="dark"] .tool-divider,
+html[data-theme="dark"] .context-divider {
   background: #263854;
 }
 
@@ -651,13 +653,13 @@ html[data-theme="dark"],
 }
 .app[data-theme="dark"] .onboarding-chip,
 .app[data-theme="dark"] .onboarding-dismiss,
-.app[data-theme="dark"] .filter-example-chip {
+html[data-theme="dark"] .filter-example-chip {
   background: #18263b;
   border-color: #2b4163;
   color: #cfe0f7;
 }
 .app[data-theme="dark"] .onboarding-chip:hover,
-.app[data-theme="dark"] .filter-example-chip:hover {
+html[data-theme="dark"] .filter-example-chip:hover {
   background: #21375a;
   border-color: #4f7fe0;
 }
