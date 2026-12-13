@@ -2521,7 +2521,7 @@ export async function audioFor(capture, streamIndex) {
           if (hex) {
             const payload = Buffer.from(hex.replaceAll(":", ""), "hex");
             size += payload.length;
-            const maxAudioSeconds = Number(process.env.MAX_AUDIO_SECONDS) || 3600;
+            const maxAudioSeconds = Number(process.env.MAX_AUDIO_SECONDS) || 14400;
             if (size > 8000 * maxAudioSeconds)
               throw new Error(`音频预览最多 ${Math.round(maxAudioSeconds / 60)} 分钟`);
             frames.push({
