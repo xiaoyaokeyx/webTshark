@@ -1151,7 +1151,7 @@ function RtpWaveform({
             onPlay={onPlay}
             onPause={onPause}
           />
-          {paired && <><audio ref={pairedAudioRef} src={paired.audio.url} preload="auto" /><label className="rtp-pair-mute"><input type="checkbox" defaultChecked onChange={(event) => { if (pairedAudioRef.current) pairedAudioRef.current.muted = !event.target.checked; }} />反向流声音</label></>}
+          {paired?.audio?.url && <><audio ref={pairedAudioRef} src={paired.audio.url} preload="auto" /><label className="rtp-pair-mute"><input type="checkbox" defaultChecked onChange={(event) => { if (pairedAudioRef.current) pairedAudioRef.current.muted = !event.target.checked; }} />反向流声音</label></>}
           {audio && (
             <button
               className="button secondary"
@@ -1293,34 +1293,48 @@ export default function RtpPanel({
       const waveformData = await waveformRes.json();
       if (!waveformRes.ok)
         throw new Error(waveformData.error || "波形生成失败");
-      if (!audioRes.ok) {
-        const data = await audioRes.json();
-        throw new Error(data.error || "音频解码失败");
+      let mainAudio = null;
+      let audioWarning = "";
+      if (audioRes.ok) {
+        const blob = await audioRes.blob();
+        if (controller.signal.aborted) return;
+        mainAudio = { index, blob, url: URL.createObjectURL(blob), name: `rtp-${streams[index].ssrc}.wav` };
+      } else {
+        const data = await audioRes.json().catch(() => ({}));
+        audioWarning = data.error || "音频解码超出预览限制，仅显示波形图";
       }
-      const blob = await audioRes.blob();
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) {
+        if (mainAudio?.url) URL.revokeObjectURL(mainAudio.url);
+        return;
+      }
       let pair = null;
       if (pairedIndex != null) {
         const [pairWaveRes, pairAudioRes] = await Promise.all([
           fetch(`/api/captures/${capture.id}/waveform?stream=${pairedIndex}`, { signal: controller.signal }),
           fetch(`/api/captures/${capture.id}/audio?stream=${pairedIndex}`, { signal: controller.signal }),
         ]);
-        if (!pairWaveRes.ok || !pairAudioRes.ok) throw new Error("反向媒体流无法解码");
+        if (!pairWaveRes.ok) throw new Error("反向媒体流波形生成失败");
         const pairData = await pairWaveRes.json();
-        const pairBlob = await pairAudioRes.blob();
-        if (controller.signal.aborted) return;
-        pairUrl = URL.createObjectURL(pairBlob);
-        pair = { index: pairedIndex, data: pairData, stream: streams[pairedIndex], audio: { url: pairUrl, blob: pairBlob } };
+        let pairAudio = null;
+        if (pairAudioRes.ok) {
+          const pairBlob = await pairAudioRes.blob();
+          if (controller.signal.aborted) return;
+          pairUrl = URL.createObjectURL(pairBlob);
+          pairAudio = { url: pairUrl, blob: pairBlob };
+        }
+        if (controller.signal.aborted) {
+          if (pairUrl) URL.revokeObjectURL(pairUrl);
+          if (mainAudio?.url) URL.revokeObjectURL(mainAudio.url);
+          return;
+        }
+        pair = { index: pairedIndex, data: pairData, stream: streams[pairedIndex], audio: pairAudio };
       }
-      if (controller.signal.aborted) {
-        if (pairUrl) URL.revokeObjectURL(pairUrl);
-        return;
-      }
-      setAudio({ index, blob, url: URL.createObjectURL(blob), name: `rtp-${streams[index].ssrc}.wav` });
+      setAudio(mainAudio);
       setWaveform(waveformData);
       setPaired(pair);
       setPlaybackTime(0);
       setPlaybackDuration(0);
+      if (audioWarning) onError(audioWarning);
     } catch (e) {
       if (pairUrl) URL.revokeObjectURL(pairUrl);
       if (e.name !== "AbortError" && !controller.signal.aborted) onError(e.message);

@@ -2520,7 +2520,9 @@ export async function audioFor(capture, streamIndex) {
           if (hex) {
             const payload = Buffer.from(hex.replaceAll(":", ""), "hex");
             size += payload.length;
-            if (size > 8000 * 600) throw new Error("音频预览最多 10 分钟");
+            const maxAudioSeconds = Number(process.env.MAX_AUDIO_SECONDS) || 3600;
+            if (size > 8000 * maxAudioSeconds)
+              throw new Error(`音频预览最多 ${Math.round(maxAudioSeconds / 60)} 分钟`);
             frames.push({
               seq: Number(seq),
               timestamp: Number(timestamp),
@@ -2583,8 +2585,9 @@ export async function waveformFor(capture, streamIndex, maxPoints = 2400) {
           const payload = Buffer.from(hex.replaceAll(":", ""), "hex");
           if (!payload.length) return;
           totalSamples += payload.length;
-          if (totalSamples > 8000 * 600 || frames.length >= 300000)
-            throw new Error("波形预览最多 10 分钟，请先裁剪抓包");
+          const maxWaveformSeconds = Number(process.env.MAX_WAVEFORM_SECONDS) || 7200;
+          if (totalSamples > 8000 * maxWaveformSeconds || frames.length >= 1000000)
+            throw new Error(`波形预览最多 ${Math.round(maxWaveformSeconds / 60)} 分钟，请先裁剪抓包`);
           let min = Infinity,
             max = -Infinity,
             sumSq = 0;

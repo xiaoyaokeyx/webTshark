@@ -483,8 +483,9 @@ export function makeWave(frames, mapping) {
     (max, f) => Math.max(max, f.offset + f.payload.length),
     0,
   );
-  if (length > 8000 * 600)
-    throw new Error("音频预览最多 10 分钟，请先裁剪抓包");
+  const maxAudioSeconds = Number(process.env.MAX_AUDIO_SECONDS) || 3600;
+  if (length > 8000 * maxAudioSeconds)
+    throw new Error(`音频预览最多 ${Math.round(maxAudioSeconds / 60)} 分钟，请先裁剪抓包`);
   const dataBytes = length * 2;
   const wav = Buffer.alloc(44 + dataBytes);
   wav.write("RIFF", 0);
