@@ -789,6 +789,37 @@ function RtpWaveform({
       );
     });
   }, [packets, maxLevel, mediaDuration, timeMode, firstTime, seek, locate]);
+  const tracePath = useMemo(() => {
+    const trace = data?.trace;
+    if (!Array.isArray(trace) || trace.length < 2) return "";
+    const parts = [];
+    for (let i = 0; i < trace.length; i++) {
+      const [offset, sample] = trace[i];
+      const ratio =
+        mediaDuration > 0
+          ? Math.min(1, Math.max(0, Number(offset) / mediaDuration))
+          : i / Math.max(1, trace.length - 1);
+      const x = (plotLeft + ratio * plotWidth).toFixed(2);
+      const y = (mid - (Number(sample) / maxLevel) * (plotHeight * 0.44)).toFixed(2);
+      parts.push(`${i === 0 ? "M" : "L"}${x} ${y}`);
+    }
+    return parts.join(" ");
+  }, [data?.trace, mediaDuration, maxLevel]);
+  const pairedTracePath = useMemo(() => {
+    const trace = paired?.data?.trace;
+    if (!Array.isArray(trace) || trace.length < 2) return "";
+    const pairOffset = Number(paired.data.startTime) - firstTime;
+    const denom = Math.max(0.001, mediaDuration);
+    const parts = [];
+    for (let i = 0; i < trace.length; i++) {
+      const [offset, sample] = trace[i];
+      const ratio = Math.max(0, Math.min(1, (Number(offset) + pairOffset) / denom));
+      const x = (26 + ratio * 962).toFixed(2);
+      const y = (50 - (Number(sample) / pairedMaxLevel) * 42).toFixed(2);
+      parts.push(`${i === 0 ? "M" : "L"}${x} ${y}`);
+    }
+    return parts.join(" ");
+  }, [paired, firstTime, mediaDuration, pairedMaxLevel]);
   const pairedNodes = useMemo(() => {
     if (!paired) return null;
     const pairOffset = Number(paired.data.startTime) - firstTime;
@@ -807,12 +838,13 @@ function RtpWaveform({
           y1={50 - (packet.max / pairedMaxLevel) * 42}
           y2={50 - (packet.min / pairedMaxLevel) * 42}
           stroke="#8f65d4"
-          strokeWidth="1.2"
+          strokeOpacity={pairedTracePath ? "0.22" : "0.9"}
+          strokeWidth={pairedTracePath ? "1" : "1.2"}
           onDoubleClick={() => onLocatePacket?.(packet.no, paired.stream.filter)}
         />
       );
     });
-  }, [paired, firstTime, mediaDuration, pairedMaxLevel, onLocatePacket]);
+  }, [paired, firstTime, mediaDuration, pairedMaxLevel, pairedTracePath, onLocatePacket]);
   if (!packets.length) return null;
   const playheadRatio = mediaDuration
     ? Math.min(1, Math.max(0, playbackTime / mediaDuration))
@@ -972,7 +1004,7 @@ function RtpWaveform({
           onScroll={handleWaveformScroll}
         >
           <svg
-            className="rtp-waveform-svg"
+            className={`rtp-waveform-svg ${tracePath ? "has-trace" : ""}`}
             style={{
               width: `${zoom * 100}%`,
               minWidth: `${zoom * 100}%`,
@@ -999,6 +1031,14 @@ function RtpWaveform({
               </g>
             ))}
             {waveformNodes}
+            {tracePath && (
+              <path
+                d={tracePath}
+                className="rtp-waveform-trace"
+                fill="none"
+                aria-hidden="true"
+              />
+            )}
             <line
               x1={playheadX}
               x2={playheadX}
@@ -1027,6 +1067,17 @@ function RtpWaveform({
             <svg viewBox="0 0 1000 100" style={{ width: `${zoom * 100}%`, minWidth: `${zoom * 100}%` }} role="img" aria-label="反向 RTP 音频波形">
               <line x1="26" x2="988" y1="50" y2="50" stroke="#d9c9ed" />
               {pairedNodes}
+              {pairedTracePath && (
+                <path
+                  d={pairedTracePath}
+                  fill="none"
+                  stroke="#6f42c1"
+                  strokeWidth="0.75"
+                  strokeOpacity="0.82"
+                  strokeLinejoin="round"
+                  pointerEvents="none"
+                />
+              )}
               <line x1={playheadX} x2={playheadX} y1="3" y2="97" stroke="#3670ef" strokeWidth="1.5" />
             </svg>
           </div>

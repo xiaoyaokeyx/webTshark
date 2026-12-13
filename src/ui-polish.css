@@ -733,3 +733,30 @@ html[data-theme="dark"] .filter-example-chip:hover {
   color: #9bb1d0;
 }
 
+/* Wireshark-style continuous sample waveform trace */
+.rtp-waveform-trace {
+  stroke: #2c62b5;
+  stroke-width: 0.78;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  opacity: 0.82;
+  pointer-events: none;
+}
+.rtp-waveform-svg.has-trace .rtp-waveform-node {
+  stroke-width: 1;
+  opacity: 0.16;
+}
+.rtp-waveform-svg.has-trace .rtp-waveform-node.has-gap {
+  opacity: 0.9;
+}
+.rtp-waveform-svg.has-trace .rtp-waveform-node:hover,
+.rtp-waveform-svg.has-trace .rtp-waveform-node:focus {
+  opacity: 1;
+  stroke-width: 2.5;
+}
+.app[data-theme="dark"] .rtp-waveform-trace {
+  stroke: #79a9ff;
+  opacity: 0.85;
+}
+
+

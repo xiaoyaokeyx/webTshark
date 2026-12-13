@@ -2551,6 +2551,12 @@ export async function waveformFor(capture, streamIndex, maxPoints = 2400) {
     throw new Error("当前波形图仅支持 PCMA / PCMU 音频流");
   return mediaCacheGet(capture, `wave:${streamIndex}:${maxPoints}`, async () => {
     const frames = [];
+    const trace = [];
+    const traceLimit = 4800;
+    let traceStride = 1;
+    let sampleCursor = 0;
+    let firstSeenTimestamp = null;
+    let firstSeenTime = null;
     let totalSamples = 0;
     const sequenceTracker = createSequenceTracker();
     let previousTimestamp = null;
@@ -2588,16 +2594,6 @@ export async function waveformFor(capture, streamIndex, maxPoints = 2400) {
           if (!payload.length) return;
           if (frames.length >= 3000000) return;
           totalSamples += payload.length;
-          let min = Infinity,
-            max = -Infinity,
-            sumSq = 0;
-          for (let i = 0; i < payload.length; i++) {
-            const sample = decodeG711(payload[i], mapping.codec);
-            if (sample < min) min = sample;
-            if (sample > max) max = sample;
-            sumSq += sample * sample;
-          }
-          const rms = Math.sqrt(sumSq / payload.length);
           const sequence = Number(seq);
           const sequenceObservation = observeSequence(sequenceTracker, sequence);
           const timestampInfo = extendTimestamp(
@@ -2609,12 +2605,45 @@ export async function waveformFor(capture, streamIndex, maxPoints = 2400) {
             timestampBias += timestampExtended - timestampInfo.extended;
           timestampExtended = timestampInfo.extended;
           previousTimestamp = Number(rawTimestamp);
+          const packetTimestamp = timestampInfo.extended + timestampBias;
+          if (firstSeenTimestamp === null && Number.isFinite(packetTimestamp))
+            firstSeenTimestamp = packetTimestamp;
+          const numTime = Number(time);
+          if (firstSeenTime === null && Number.isFinite(numTime))
+            firstSeenTime = numTime;
+          let min = Infinity,
+            max = -Infinity,
+            sumSq = 0;
+          for (let i = 0; i < payload.length; i++) {
+            const sample = decodeG711(payload[i], mapping.codec);
+            if (sample < min) min = sample;
+            if (sample > max) max = sample;
+            sumSq += sample * sample;
+            if (sampleCursor % traceStride === 0) {
+              const offset =
+                Number.isFinite(firstSeenTimestamp) && Number.isFinite(packetTimestamp)
+                  ? (packetTimestamp - firstSeenTimestamp + i) / mapping.clockRate
+                  : Math.max(0, (numTime || 0) - (firstSeenTime || 0)) +
+                    i / mapping.clockRate;
+              trace.push([Math.round(offset * 10000) / 10000, sample]);
+              if (trace.length >= traceLimit) {
+                let write = 0;
+                for (let read = 0; read < trace.length; read += 2) {
+                  trace[write++] = trace[read];
+                }
+                trace.length = write;
+                traceStride *= 2;
+              }
+            }
+            sampleCursor++;
+          }
+          const rms = Math.sqrt(sumSq / payload.length);
           frames.push({
             no: Number(no),
-            time: Number(time),
+            time: numTime,
             epoch: Number(epoch),
             seq: sequence,
-            timestamp: timestampInfo.extended + timestampBias,
+            timestamp: packetTimestamp,
             span: payload.length / mapping.clockRate,
             min,
             max,
@@ -2651,6 +2680,7 @@ export async function waveformFor(capture, streamIndex, maxPoints = 2400) {
         codec: mapping.codec,
         clockRate: mapping.clockRate,
         packets: frames,
+        trace,
         duration,
         startTime: firstTime,
         startEpoch: firstEpoch,
@@ -2672,6 +2702,7 @@ export async function waveformFor(capture, streamIndex, maxPoints = 2400) {
       codec: mapping.codec,
       clockRate: mapping.clockRate,
       packets,
+      trace,
       duration,
       startTime: firstTime,
       startEpoch: firstEpoch,
