@@ -2586,10 +2586,8 @@ export async function waveformFor(capture, streamIndex, maxPoints = 2400) {
           if (!hex) return;
           const payload = Buffer.from(hex.replaceAll(":", ""), "hex");
           if (!payload.length) return;
+          if (frames.length >= 3000000) return;
           totalSamples += payload.length;
-          const maxWaveformSeconds = Number(process.env.MAX_WAVEFORM_SECONDS) || 7200;
-          if (totalSamples > 8000 * maxWaveformSeconds || frames.length >= 1000000)
-            throw new Error(`波形预览最多 ${Math.round(maxWaveformSeconds / 60)} 分钟，请先裁剪抓包`);
           let min = Infinity,
             max = -Infinity,
             sumSq = 0;
