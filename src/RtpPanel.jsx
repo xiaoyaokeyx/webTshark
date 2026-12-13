@@ -1212,7 +1212,7 @@ export default function RtpPanel({
     },
     [audio],
   );
-  useEffect(() => () => { if (paired?.audio.url) URL.revokeObjectURL(paired.audio.url); }, [paired]);
+  useEffect(() => () => { if (paired?.audio?.url) URL.revokeObjectURL(paired.audio.url); }, [paired]);
   const streams = capture.summary?.media || [];
   const reverseStreamIndexes = useMemo(
     () =>

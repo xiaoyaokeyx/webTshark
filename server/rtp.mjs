@@ -473,12 +473,28 @@ export function makeWave(frames, mapping) {
       "音频播放当前支持 PCMU/PCMA、8000 Hz、单声道；其他编码可查看解析结果或导出 RTP 载荷",
     );
   if (!frames.length) throw new Error("该流没有可解码的 RTP 载荷");
-  const start = frames[0].timestamp;
-  const ordered = frames
-    .map((f) => ({ ...f, offset: (f.timestamp - start) | 0 }))
+  let previousRaw = null;
+  let previousExtended = null;
+  let bias = 0;
+  let cursor = 0;
+  const extendedFrames = frames.map((f) => {
+    const info = extendTimestamp(previousExtended, previousRaw, f.timestamp);
+    if (info.restarted && previousExtended != null) {
+      bias = cursor - info.extended;
+    }
+    previousRaw = f.timestamp;
+    previousExtended = info.extended;
+    const offset = info.extended + bias;
+    cursor = Math.max(cursor, offset + f.payload.length);
+    return { ...f, offset };
+  });
+  const startOffset = extendedFrames.reduce(
+    (min, f) => Math.min(min, f.offset),
+    extendedFrames[0].offset,
+  );
+  const ordered = extendedFrames
+    .map((f) => ({ ...f, offset: f.offset - startOffset }))
     .sort((a, b) => a.offset - b.offset);
-  const first = ordered[0].offset;
-  for (const f of ordered) f.offset -= first;
   const length = ordered.reduce(
     (max, f) => Math.max(max, f.offset + f.payload.length),
     0,

@@ -2515,6 +2515,7 @@ export async function audioFor(capture, streamIndex) {
       ],
       {
         capture,
+        timeout: Number(process.env.PARSE_TIMEOUT_MS) || 600000,
         onLine: (line) => {
           const [seq, timestamp, hex] = line.split("\t");
           if (hex) {
@@ -2579,6 +2580,7 @@ export async function waveformFor(capture, streamIndex, maxPoints = 2400) {
       ],
       {
         capture,
+        timeout: Number(process.env.PARSE_TIMEOUT_MS) || 600000,
         onLine: (line) => {
           const [no, time, epoch, seq, rawTimestamp, hex] = line.split("\t");
           if (!hex) return;
